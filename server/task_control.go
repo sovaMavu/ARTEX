@@ -142,10 +142,31 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	case "stop":
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		current, exists := s.m.Task(t.ID)
+		if !exists || current != t || s.engine.IsDeleting(t.ID) || !s.engine.beginTaskOperation(t.ID) {
+			return out, fmt.Errorf("task is being deleted, control unavailable")
+		}
+		defer s.engine.decInflight(t.ID)
+		// Terminal first, as a met goal does: the loops claim nothing more, and the
+		// runs cancelled below settle their intents as stopped.
+		won, err := s.m.SetTaskStatusGuarded(t.ID, "failed", db.EndReasonStopped)
+		if err != nil {
+			return out, err
+		}
+		if !won {
+			return out, fmt.Errorf("cannot stop a task in a terminal state")
+		}
+		s.engine.cancelExec(t.ID, agent.AbortTaskStopped)
+		s.cancelTaskChat(t.ID, agent.AbortTaskStopped)
+		out.Status = "failed"
+		go s.reconcileConcurrency()
 	default:
-		return out, fmt.Errorf("action must be pause|resume")
+		return out, fmt.Errorf("action must be pause|resume|stop")
 	}
-	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "paused", "resume": "resumed"}[action])
+	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "paused", "resume": "resumed", "stop": "stopped"}[action])
 	return out, nil
 }
 

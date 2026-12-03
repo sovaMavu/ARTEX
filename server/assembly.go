@@ -213,9 +213,12 @@ func idSet(ids []int64) map[int64]bool {
 func seedPrompts(pg *db.DB) {
 	for key, tmpl := range agent.BuiltinPromptSeeds() {
 		a, err := pg.GetAgentByKey(key)
-		if err != nil || a == nil {
-			log.Printf("[prompts] seed %s skipped: agent not found (%v)", key, err)
+		if err != nil {
+			log.Printf("[prompts] seed %s skipped: %v", key, err)
 			continue
+		}
+		if a == nil {
+			continue // vakt_* agents exist only where the vakt engine created them
 		}
 		if err := pg.SeedPromptIfEmpty(a.ID, tmpl); err != nil {
 			log.Printf("[prompts] seed %s failed: %v", key, err)

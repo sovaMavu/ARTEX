@@ -1438,10 +1438,14 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $2 NOT IN ('done','failed','timeout') THEN ''
 	        ELSE end_reason
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND end_reason<>$7
+	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus, pgdb.EndReasonStopped).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		var stopped bool
+		if m.pg.QueryRow(`SELECT end_reason=$2 FROM tasks WHERE id=$1`, n, pgdb.EndReasonStopped).Scan(&stopped) == nil && stopped {
+			return fmt.Errorf("task %s was stopped; a stopped task is final", id)
+		}
 		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
 	}
 	if err != nil {

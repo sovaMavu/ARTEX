@@ -20,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/engineapi"
 	"github.com/Autumn-27/artex/server"
 )
 
@@ -213,6 +214,12 @@ func run() int {
 	defer mgr.Close()
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
+	// The engine API (docs/engine-api.md): off unless ARTEX_ENGINE_ADDR is set.
+	engine, err := engineapi.Start(ctx, mgr.PG(), srv, version)
+	if err != nil {
+		log.Printf("[engine] %v", err)
+		return 1
+	}
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
@@ -244,6 +251,12 @@ func run() int {
 	if httpErr != nil {
 		log.Printf("http shutdown: %v", httpErr)
 	}
+	// Same reason for the engine API: no new site or task once the drain starts.
+	engineCtx, engineCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := engine.Shutdown(engineCtx); err != nil {
+		log.Printf("engine shutdown: %v", err)
+	}
+	engineCancel()
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	drainErr := srv.Wait(drainCtx)
 	drainCancel()
