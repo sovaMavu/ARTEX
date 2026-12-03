@@ -141,6 +141,36 @@ export class ApiError extends Error {
   }
 }
 
+// handleUnauthorized drops the stored session after a 401. Only a server with
+// password login on (ARTEX_REQUIRE_AUTH=1) has a /login page to send the user to;
+// with login off a 401 means this peer is outside ARTEX_NOAUTH_CIDRS. Plain fetch:
+// the status route is exempt from auth, and http() would recurse on a 401. On the
+// login page itself a 401 is a wrong password, which the page reports.
+async function handleUnauthorized(): Promise<void> {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem("artex_token");
+  document.cookie = "artex_token=; path=/; max-age=0";
+  if (window.location.pathname.startsWith("/login")) return;
+  const status = await fetch("/api/auth/status")
+    .then((r) => r.json())
+    .catch(() => null);
+  if (status?.required === true) window.location.href = "/login";
+}
+
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  const token = getToken();
+  const r = await fetch(`/api${path}`, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  if (r.status === 401) {
+    await handleUnauthorized();
+    throw new Error(t("Unauthorized"));
   }
   if (!r.ok) {
     const fallback = `${init?.method ?? "GET"} ${path}: ${r.status}`;
@@ -279,6 +309,15 @@ export const api = {
       latest_version?: string;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
+
+  // ---- auth ----
+  // required: password login is on (ARTEX_REQUIRE_AUTH=1); initialized is only reported then.
+  authStatus: () => get<{ required: boolean; initialized?: boolean }>("/auth/status"),
+  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
+  initPassword: (password: string, setupToken: string) =>
+    post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -491,8 +530,10 @@ export const api = {
     if (MOCK) return { uploaded: files.length };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
+    const token = getToken();
     const r = await fetch(`/api/workspace/upload?path=${encodeURIComponent(dir)}`, {
       method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: r.status }));
@@ -697,8 +738,10 @@ export const api = {
     side: "request" | "response",
     contextTask?: string,
   ) => {
+    const token = getToken();
     const response = await fetch(
       `/api/exploration/findings/${id}/traffic/${bindingId}/body?side=${side}&download=1${contextTask ? `&context_task=${encodeURIComponent(contextTask)}` : ""}`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
     );
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: t("Download failed") }));
@@ -938,13 +981,7 @@ export const api = {
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     });
     if (r.status === 401) {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("artex_token");
-        document.cookie = "artex_token=; path=/; max-age=0";
-      }
-      // Login is disabled by default (ARTEX_REQUIRE_AUTH=0) and this fork ships
-      // no /login page, so do not redirect there. A 401 in no-auth mode means the
-      // request did not come from an allowed peer: see ARTEX_NOAUTH_CIDRS.
+      await handleUnauthorized();
       throw new Error(t("Unauthorized"));
     }
     if (!r.ok) {
@@ -1077,8 +1114,10 @@ export const api = {
       };
     const fd = new FormData();
     for (const f of files) fd.append("file", f);
+    const token = getToken();
     const r = await fetch(`/api/chat/upload?scope=${scope}&id=${encodeURIComponent(id)}`, {
       method: "POST",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: fd,
     });
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: `${r.status} ${await r.text()}` }));
@@ -1342,9 +1381,11 @@ export const api = {
     if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
+    const token = getToken();
     const r = await fetch(`/api/skills/upload${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: fd,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body?.error || t("Upload failed ({status})", { status: r.status }));
@@ -1435,16 +1476,21 @@ export const api = {
   // ---- intercept tool-config (global tool interception scope) ----
   interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
     if (MOCK) return { enabled_tools: ["bash"] };
-    const r = await fetch("/api/intercept/tool-config");
+    const token = getToken();
+    const r = await fetch("/api/intercept/tool-config", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
     if (!r.ok) throw new Error(await r.text());
     return r.json();
   },
   interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
     if (MOCK) return;
+    const token = getToken();
     const r = await fetch("/api/intercept/tool-config", {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ enabled_tools: enabledTools }),
     });
