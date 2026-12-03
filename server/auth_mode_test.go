@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -312,5 +314,41 @@ func TestOpenSameOrigin(t *testing.T) {
 		if got := openSameOrigin(r); got != c.want {
 			t.Fatalf("sameOrigin(origin=%q host=%q)=%v want %v", c.origin, c.host, got, c.want)
 		}
+	}
+}
+
+// The console picks its login pages or the no-login launcher by this answer, so
+// the real mux must serve it unauthenticated, with the right mode, in both modes.
+func TestAuthStatusReportsMode(t *testing.T) {
+	skipWithoutDSN(t)
+	for _, c := range []struct {
+		env     string
+		require bool
+	}{{"0", false}, {"1", true}} {
+		t.Run("ARTEX_REQUIRE_AUTH="+c.env, func(t *testing.T) {
+			t.Setenv("ARTEX_REQUIRE_AUTH", c.env)
+			m, err := NewManager(t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			td := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			s := New(ctx, m, td, td, td)
+			defer stopTestServer(t, s, cancel)
+
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/api/auth/status", nil))
+			var got map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &got); w.Code != 200 || err != nil {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if got["required"] != c.require {
+				t.Fatalf("required=%v want %v", got["required"], c.require)
+			}
+			if _, ok := got["initialized"]; ok != c.require {
+				t.Fatalf("initialized must be reported only with login on: %v", got)
+			}
+		})
 	}
 }

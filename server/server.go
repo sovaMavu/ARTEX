@@ -801,11 +801,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerSideRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth). Registered only
-	// when password login is enabled: with login off they would be dead endpoints
-	// whose frontend pages no longer exist.
+	// Auth routes — exempt from JWT check (handled in requireAuth). Status is always
+	// served: it is how the console learns whether login is on. The rest exist only
+	// when password login is enabled.
+	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	if s.auth.require {
-		mux.HandleFunc("GET /api/auth/status", s.authStatus)
 		mux.HandleFunc("POST /api/auth/init", s.authInit)
 		mux.HandleFunc("POST /api/auth/login", s.authLogin)
 		mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)

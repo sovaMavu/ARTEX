@@ -204,7 +204,7 @@ func TestAuthStatusFailsClosedWhenDataSourceUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Server{m: m}
+	s := &Server{m: m, auth: authMode{require: true}}
 	w := httptest.NewRecorder()
 	s.authStatus(w, httptest.NewRequest("GET", "/api/auth/status", nil))
 
