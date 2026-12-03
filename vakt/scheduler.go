@@ -97,7 +97,9 @@ func dueAt(st *site, spec checkSpec, last *lastRun, downOpen bool) time.Time {
 		return last.at.Add(baselineRetry)
 	}
 	if last == nil {
-		return st.OnSince.Add(time.Duration(hash32(st.ID, spec.name)%3600) * time.Second)
+		// Spread over the check's own interval, at most an hour, so a new site's up check runs within five minutes.
+		spread := uint32(min(spec.every, time.Hour) / time.Second)
+		return st.OnSince.Add(time.Duration(hash32(st.ID, spec.name)%spread) * time.Second)
 	}
 	if spec.name == "up" && last.failed && !downOpen {
 		return last.at.Add(upConfirmAfter)

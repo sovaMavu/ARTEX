@@ -222,7 +222,7 @@ started), `no_verdict` (the task ended without a verdict), `quote_missing` (a qu
 - The user agent of every request is the web-runner's `RUNNER_USER_AGENT`.
 - At most one request a second per host, at most two hosts at a time per worker.
 - `up` every 5 minutes with jitter, `tls` and `content` daily, `domain`, `links`, `forms`, `software`, `headers`
-  weekly. A site's first run of each is spread over its first hour.
+  weekly. A site's first run of each is spread over that check's own interval, at most an hour, so `up` runs within five minutes.
 - `links` honours robots.txt and stops at 200 pages. The other checks read only the pages in the site's config.
 - Page bodies are not stored. A baseline keeps the facts the diff needs (title, meta robots, canonical, the hosts of
   scripts and iframes, the outbound and hidden links, a text fingerprint), and evidence keeps the quoted lines.

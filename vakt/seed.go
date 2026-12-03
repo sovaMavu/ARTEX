@@ -91,10 +91,12 @@ func (s *Service) purge(ctx context.Context) {
 	for _, q := range []string{
 		`DELETE FROM vakt_results WHERE at < $1`,
 		`DELETE FROM engine_feed WHERE at < $1`,
-		`DELETE FROM engine_evidence WHERE delete_after < $1 + interval '30 days'`,
 	} {
 		if _, err := s.db.Exec(q, cutoff); err != nil {
 			log.Printf("[vakt] purge: %v", err)
 		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM engine_evidence WHERE delete_after < now()`); err != nil {
+		log.Printf("[vakt] purge: %v", err)
 	}
 }

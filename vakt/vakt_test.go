@@ -576,8 +576,8 @@ func TestDueSpreadsFirstRunsAndBaselinesAtOnce(t *testing.T) {
 			continue
 		}
 		due := dueAt(st, spec, nil, false)
-		if due.Before(on) || !due.Before(on.Add(time.Hour)) {
-			t.Errorf("%s first run at %v, want within the first hour", spec.name, due)
+		if window := min(spec.every, time.Hour); due.Before(on) || !due.Before(on.Add(window)) {
+			t.Errorf("%s first run at %v, want within %v", spec.name, due, window)
 		}
 	}
 }
