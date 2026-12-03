@@ -19,6 +19,7 @@ reverse proxy can expose `/engine/v1/*` and nothing else.
 | `ARTEX_SCOPE_DIR`, `ARTEX_SCOPE_KEY` | Where signed scope files go and the key that signs them (shared with the runner) |
 | `ARTEX_VAKT_SITE_MONTHLY_TOKENS` | Token cap per site and calendar month for triage and retest tasks (vakt). Unset: no cap; `0` is a cap of zero |
 | `ARTEX_ENGINE_MONTHLY_TOKENS` | Token ceiling for the whole engine per calendar month. Unset: no ceiling |
+| `ARTEX_SEC_STANDARD_ENABLED` | `1` lets the sec build accept the `standard` profile; anything else refuses it with `profile_disabled` (only `passive` runs). Unset by default |
 | `ARTEX_ENGINE_USER_AGENT` | Not read by the engine: it sends no request to a site itself. The web-runner's `RUNNER_USER_AGENT` is the user agent of every probe (default `WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)`); `ARTEX_TARGET_USER_AGENT` is ARTEX's own for task traffic outside the runner |
 | `ARTEX_VAKT_SCOPE_TEST_CIDRS` | **Test setups only, never in a deploy.** Comma-separated CIDRs added to the `cidrs` of every site scope file and accepted as a site `host`, so an end-to-end test can watch a site on a private network. The engine logs a warning at start when it is set |
 | `ARTEX_ENGINE_PRICE_IN_PER_MTOK`, `ARTEX_ENGINE_PRICE_OUT_PER_MTOK` | USD per million input and output tokens, for the cost in `usage` events when the provider does not return one |
@@ -144,8 +145,18 @@ be read.
 - Refused `409 budget_exhausted` at the engine's monthly ceiling.
 - Creates one ARTEX company named `order-<orderId>` with exactly `hosts` as its scope, and one task from the
   profile's template (`sikkerhetssjekk-passive` or `sikkerhetssjekk-standard`) with `target_gate` on, the hosts
-  pinned, the template's intercept rules, and `timeout_seconds` = seconds until `window.end`. Starts it.
+  pinned name-only (the recording proxy makes the connection; a CDN address rotates), the template's intercept rules,
+  and `timeout_seconds` = seconds until `window.end`. Starts it. Any host that is not pinned — a bare IP, an IP range,
+  another subdomain — is held by the target gate for a person on the sec console, and a timeout never approves one, so
+  the scope limit of SPEC 5.4 holds without a task-level rule.
+- On the `standard` profile a global intercept rule set (action `ask`, timeout action `deny`) holds a
+  state-changing request for a person. ARTEX's rule matching cannot name "a request that changes state" exactly; the
+  closest it supports is the request's method as it appears in the tool input, so the rules match the common ways an
+  agent issues a `POST`, `PUT` or `PATCH` (curl/wget, a client library, a declared method). `DELETE` keeps ARTEX's
+  stronger built-in **deny**. A method the rules do not recognise, or a verb built at run time, is a known gap of this
+  text match; the scope gate still holds every call to a host that is not the target.
 - Answer `{ "orderId": "…", "state": "started" }`. A repeat for a started order answers the same.
+- `hosts` is 1–8 lower-case domains or IP literals; anything else is `400 invalid_body`.
 
 ### `POST /engine/v1/security-checks/{orderId}/stop`
 
@@ -172,12 +183,18 @@ order's window ended. Answer `{ "findingId": "…", "retest": "queued" }`.
 | `usage` | `{ "day": "2026-12-03", "kind": "triage" \| "retest" \| "security", "tokensIn", "tokensOut", "costUsd" }`, sent when a task ends, with the totals of that site or order, day (UTC) and kind so far: a later event for the same site, day and kind replaces an earlier one. `costUsd` is priced from `ARTEX_ENGINE_PRICE_*` |
 | `engine.degraded`, `engine.recovered` | `{ "failing", "total", "share" }`: the up probes of that minute that failed, all up probes of that minute, and their ratio |
 | `security.status` | `{ "state": "started" \| "finished" \| "stopped" \| "failed", "reason" }` |
-| `security.finding` | `{ "findingId", "name", "vulnclass", "severity", "confidence", "status", "summary", "evidence", "url" }`, ARTEX's finding as it stands, for staff review only |
+| `security.finding` | `{ "findingId", "name", "vulnclass", "severity", "confidence", "status", "summary", "evidence", "url" }`, ARTEX's finding as it stands, sent on its first appearance and again when its status, severity or summary changes, for staff review only |
 | `security.retest` | `{ "findingId", "outcome": "reproduced" \| "fixed" \| "inconclusive" }` |
 
-`evidence` is an object of at most 4 kB:
+On the vakt build `evidence` is an object of at most 4 kB:
 `{ "url": "…", "quotes": [ { "text": "…", "where": "script src" } ], "screenshot": "<evidenceId>" | null }`.
 A quote is one line cut to 300 characters, with e-mail addresses and phone numbers masked.
+
+On `security.finding` (sec build) `evidence` is instead ARTEX's own evidence text, with e-mail
+addresses and phone numbers masked (SPEC 10.3) and cut to 3.5 kB, and `summary` is likewise masked;
+`confidence` is ARTEX's machine proof state (`verification_status`: `verified`, `unverified`, `blocked`,
+`not_assessed`, `false_positive`), since ARTEX keeps no numeric confidence; `url` is the first URL in the
+finding's evidence or summary, or the first authorised host when there is none.
 
 ### Checks (`check.result`)
 

@@ -339,6 +339,12 @@ var (
 	phoneRE = regexp.MustCompile(`\+?\d[\d \-]{6,}\d`)
 )
 
+// Quote is one evidence line as the feed sends it: e-mail addresses and phone
+// numbers masked, cut to 300 characters.
+func Quote(s string) string {
+	return cut(phoneRE.ReplaceAllString(emailRE.ReplaceAllString(s, "[e-post]"), "[telefon]"), 300)
+}
+
 // quotesOf reads the quote lines ("> text") of an agent's evidence.
 func quotesOf(evidence string) []string {
 	var out []string
@@ -405,7 +411,7 @@ func applyVerdict(inc *incident, f artexFinding, page facts) {
 	}
 	size := len(inc.Page) + 100
 	for _, q := range quotes {
-		text := cut(phoneRE.ReplaceAllString(emailRE.ReplaceAllString(q, "[e-post]"), "[telefon]"), 300)
+		text := Quote(q)
 		if len(ev.Quotes) == 6 || size+len(text) > 3800 {
 			break
 		}

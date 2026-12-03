@@ -23,15 +23,23 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/sec"
 	"github.com/Autumn-27/artex/vakt"
 )
 
-// Server is the running engine API and, on the vakt build, the vakt engine.
+// Tasks is the part of the ARTEX server both builds drive, in the process.
+type Tasks interface {
+	vakt.Tasks
+	sec.Tasks
+}
+
+// Server is the running engine API and the build's engine (vakt or sec).
 type Server struct {
 	build   string
 	version string
 	db      *db.DB
 	vakt    *vakt.Service // nil on the sec build
+	sec     *sec.Service  // nil on the vakt build
 	verify  *verifier
 	ceiling int64 // ARTEX_ENGINE_MONTHLY_TOKENS; -1 when unset
 
@@ -42,7 +50,7 @@ type Server struct {
 // Start reads the ARTEX_ENGINE_* settings and starts the API and the build's
 // loops, which stop when ctx ends. It returns nil, nil when ARTEX_ENGINE_ADDR is
 // empty: the engine is off and ARTEX runs as it always did.
-func Start(ctx context.Context, pg *db.DB, tasks vakt.Tasks, version string) (*Server, error) {
+func Start(ctx context.Context, pg *db.DB, tasks Tasks, version string) (*Server, error) {
 	addr := strings.TrimSpace(os.Getenv("ARTEX_ENGINE_ADDR"))
 	if addr == "" {
 		return nil, nil
@@ -69,6 +77,20 @@ func Start(ctx context.Context, pg *db.DB, tasks vakt.Tasks, version string) (*S
 		guard.RestrictTools(vakt.AllowTool)
 		log.Printf("[engine] vakt build: agents may reach websites only through the web_runner tools")
 	}
+	if s.build == "sec" {
+		cfg, err := sec.ConfigFromEnv()
+		if err != nil {
+			return nil, err
+		}
+		// RestrictTools is the vakt build's web-runner lock; the sec build is ARTEX
+		// as it is today and must never enable it.
+		s.sec = sec.New(pg, tasks, cfg)
+		// Before the listener: the first order needs the templates and the rules.
+		if err := s.sec.Seed(); err != nil {
+			return nil, err
+		}
+		log.Printf("[engine] sec build: Sikkerhetssjekk, standard profile enabled=%v", cfg.StandardEnabled)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("engine API listen %s: %w", addr, err)
@@ -82,8 +104,11 @@ func Start(ctx context.Context, pg *db.DB, tasks vakt.Tasks, version string) (*S
 	}()
 	go func() {
 		defer close(s.done)
-		if s.vakt != nil {
+		switch {
+		case s.vakt != nil:
 			s.vakt.Run(ctx)
+		case s.sec != nil:
+			s.sec.Run(ctx)
 		}
 	}()
 	log.Printf("[engine] %s build: engine API listening on %s", s.build, addr)
@@ -129,6 +154,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /engine/v1/evidence/{id}", s.evidence)
 	if s.vakt != nil {
 		s.vaktRoutes(mux)
+	}
+	if s.sec != nil {
+		s.secRoutes(mux)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeErr(w, http.StatusNotFound, "not_found") })
 	return s.signed(mux)

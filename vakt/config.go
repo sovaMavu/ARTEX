@@ -45,10 +45,10 @@ func ConfigFromEnv() (Config, error) {
 	if c.EngineMonthlyTokens, err = envCap("ARTEX_ENGINE_MONTHLY_TOKENS"); err != nil {
 		return c, err
 	}
-	if c.PriceInPerMTok, err = envPrice("ARTEX_ENGINE_PRICE_IN_PER_MTOK"); err != nil {
+	if c.PriceInPerMTok, err = EnvPrice("ARTEX_ENGINE_PRICE_IN_PER_MTOK"); err != nil {
 		return c, err
 	}
-	if c.PriceOutPerMTok, err = envPrice("ARTEX_ENGINE_PRICE_OUT_PER_MTOK"); err != nil {
+	if c.PriceOutPerMTok, err = EnvPrice("ARTEX_ENGINE_PRICE_OUT_PER_MTOK"); err != nil {
 		return c, err
 	}
 	for _, raw := range strings.Split(os.Getenv("ARTEX_VAKT_SCOPE_TEST_CIDRS"), ",") {
@@ -79,7 +79,8 @@ func envCap(name string) (int64, error) {
 	return n, nil
 }
 
-func envPrice(name string) (float64, error) {
+// EnvPrice reads a USD price per million tokens; unset is 0.
+func EnvPrice(name string) (float64, error) {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
 		return 0, nil

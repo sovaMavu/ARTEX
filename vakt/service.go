@@ -332,34 +332,37 @@ WHERE NOT EXISTS (SELECT 1 FROM vakt_baselines b WHERE b.site_id=$1 AND b.page=p
 // ensureCompany gives the site its own ARTEX company, site-<siteId>, whose
 // scope is the site's hosts and nothing else.
 func (s *Service) ensureCompany(st *site) error {
-	cs := s.db.Companies()
-	inputs := make([]db.ScopeInput, 0, 2)
-	for _, h := range st.hosts() {
+	id, err := EnsureCompany(s.db, "site-"+st.ID, st.hosts(), "vakt site")
+	if err != nil {
+		return err
+	}
+	st.CompanyID = &id
+	_, err = s.db.Exec(`UPDATE vakt_sites SET company_id=$2 WHERE site_id=$1`, st.ID, id)
+	return err
+}
+
+// EnsureCompany creates or updates the ARTEX company name whose scope is hosts
+// and nothing else, and returns its id. The sec build gives each order one.
+func EnsureCompany(pg *db.DB, name string, hosts []string, reason string) (int64, error) {
+	cs := pg.Companies()
+	inputs := make([]db.ScopeInput, 0, len(hosts))
+	for _, h := range hosts {
 		kind := "domain"
 		if net.ParseIP(h) != nil {
 			kind = "ip"
 		}
 		inputs = append(inputs, db.ScopeInput{Kind: kind, Value: h})
 	}
-	name := "site-" + st.ID
 	c, err := cs.GetCompanyByName(name)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	var id int64
 	if c == nil {
-		if id, _, _, _, _, err = cs.CreateCompanyWithScope(name, "", inputs, "vakt site"); err != nil {
-			return err
-		}
-	} else {
-		id = c.ID
-		if _, _, _, err = cs.UpdateScopeInputsChecked(id, inputs, "vakt site"); err != nil {
-			return err
-		}
+		id, _, _, _, _, err := cs.CreateCompanyWithScope(name, "", inputs, reason)
+		return id, err
 	}
-	st.CompanyID = &id
-	_, err = s.db.Exec(`UPDATE vakt_sites SET company_id=$2 WHERE site_id=$1`, st.ID, id)
-	return err
+	_, _, _, err = cs.UpdateScopeInputsChecked(c.ID, inputs, reason)
+	return c.ID, err
 }
 
 func (s *Service) syncScope(st *site) error {
