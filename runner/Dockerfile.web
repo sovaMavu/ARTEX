@@ -10,8 +10,8 @@ FROM ${PYTHON_IMAGE}
 
 LABEL org.opencontainers.image.title="artex-web-runner" \
       org.opencontainers.image.description="Typed web tools for the ARTEX vakt engine (headless Chromium)" \
-      org.opencontainers.image.source="https://github.com/Autumn-27/artex" \
-      org.opencontainers.image.licenses="Proprietary"
+      org.opencontainers.image.source="https://github.com/sovaMavu/ARTEX" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -24,7 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_TOOLSET=web
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
+ && apt-get install -y --no-install-recommends ca-certificates curl libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.lock requirements-web.lock /tmp/

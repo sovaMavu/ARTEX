@@ -30,6 +30,12 @@ jobs:
       OPENROUTER_API_KEY: e2e-no-model-calls
     steps:
       - uses: actions/checkout@v4
+      - name: Secrets for this run
+        run: |
+          for name in POSTGRES_PASSWORD ENGINE_SECRET RUNNER_TOKEN; do
+            value=$(openssl rand -hex 32); echo "::add-mask::$value"; echo "$name=$value" >> "$GITHUB_ENV"
+          done
+          value=$(openssl rand -base64 32); echo "::add-mask::$value"; echo "SCOPE_KEY=$value" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - name: Build the vakt image
         uses: docker/build-push-action@v6
@@ -47,12 +53,6 @@ jobs:
           load: true
           tags: artex-web-runner:e2e
           cache-from: type=gha,scope=artex-web-runner
-      - name: Secrets for this run
-        run: |
-          for name in POSTGRES_PASSWORD ENGINE_SECRET RUNNER_TOKEN; do
-            value=$(openssl rand -hex 32); echo "::add-mask::$value"; echo "$name=$value" >> "$GITHUB_ENV"
-          done
-          value=$(openssl rand -base64 32); echo "::add-mask::$value"; echo "SCOPE_KEY=$value" >> "$GITHUB_ENV"
       - name: Start the stack
         run: $COMPOSE up -d --wait --wait-timeout 180 postgres artex web-runner testsite
       - uses: actions/setup-node@v4
