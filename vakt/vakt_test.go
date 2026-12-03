@@ -367,7 +367,7 @@ func (h *harness) setPage(hidden string, quotables ...string) {
 	h.run.mu.Lock()
 	defer h.run.mu.Unlock()
 	browser := map[string]any{"status": 200, "title": "Eksempel", "scriptHosts": []string{"eksempel.no"}, "quotables": quotables,
-		"outboundLinks": []map[string]string{{"href": "https://eksempel.no/kontakt", "text": "Kontakt"}}}
+		"internalLinks": []map[string]string{{"href": "https://eksempel.no/kontakt", "text": "Kontakt"}}}
 	if hidden != "" {
 		browser["hiddenLinks"] = []map[string]string{{"href": hidden, "text": "billig", "why": "display:none"}}
 	}
@@ -642,5 +642,26 @@ func TestRenderTriagePrompt(t *testing.T) {
 	}
 	if got := render("k", "{{.Nope}}", promptVars{}); got != "" {
 		t.Fatalf("a broken template rendered %q", got)
+	}
+}
+
+func TestAllowTool(t *testing.T) {
+	for name, want := range map[string]bool{
+		"mcp__web_runner__page_snapshot": true, "report_finding": true, "record_fact": true, "Skill": true, "Read": true,
+		"Bash": false, "shell_open": false, "WebFetch": false, "web_search": false, "Monitor": false,
+		"mcp__browser__browser_navigate": false, "mcp__kali_runner__net_nmap": false, "my_custom_http_tool": false, "": false,
+	} {
+		if got := AllowTool(name); got != want {
+			t.Errorf("AllowTool(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestContactPageFromInternalLinks(t *testing.T) {
+	var sn snapshot
+	_ = json.Unmarshal([]byte(`{"internalLinks":[{"href":"https://eksempel.no/","text":"Hjem"},{"href":"https://annet.no/kontakt","text":"Kontakt"},
+		{"href":"https://www.eksempel.no/om-oss/kontakt-oss#skjema","text":"Skriv til oss"}]}`), &sn)
+	if got := contactPage(sn, &site{Host: "eksempel.no"}); got != "https://www.eksempel.no/om-oss/kontakt-oss" {
+		t.Fatalf("contact page = %q", got)
 	}
 }

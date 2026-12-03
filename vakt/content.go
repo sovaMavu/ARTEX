@@ -26,6 +26,11 @@ type snapshot struct {
 		Href string `json:"href"`
 		Text string `json:"text"`
 	} `json:"outboundLinks"`
+	// InternalLinks are the page's in-scope links.
+	InternalLinks []struct {
+		Href string `json:"href"`
+		Text string `json:"text"`
+	} `json:"internalLinks"`
 	HiddenLinks []struct {
 		Href string `json:"href"`
 	} `json:"hiddenLinks"`
@@ -223,10 +228,10 @@ func (s *Service) snapshotPage(ctx context.Context, j *job, page string) (snapsh
 
 var contactLink = regexp.MustCompile(`(?i)kontakt|contact`)
 
-// contactPage is the first in-scope link of the start page that looks like
+// contactPage is the first internal link of the start page that looks like
 // the contact page.
 func contactPage(sn snapshot, st *site) string {
-	for _, l := range sn.OutboundLinks {
+	for _, l := range sn.InternalLinks {
 		u, err := url.Parse(l.Href)
 		if err != nil || inScope(l.Href, st.Host) != nil || u.Path == "" || u.Path == "/" {
 			continue
