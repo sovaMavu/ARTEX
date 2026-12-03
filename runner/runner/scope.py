@@ -11,6 +11,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -31,6 +32,8 @@ _SIGNATURE_PREFIX = "hmac-sha256:"
 _MAX_SCOPE_BYTES = 2 * 1024 * 1024
 _MAX_FUTURE_SKEW_S = 120
 _CACHE_TTL_S = 5.0
+# The vakt engine signs one scope per site, named after the platform's site id.
+_SITE_SCOPE = re.compile(r"site-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 
 _BLOCKED_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -288,25 +291,35 @@ class Scope:
     exclude_domains: tuple[str, ...] = field(default=(), repr=False, compare=False)
     exclude_ips: frozenset[Any] = field(default=frozenset(), repr=False, compare=False)
     exclude_nets: tuple[Any, ...] = field(default=(), repr=False, compare=False)
+    site_id: str | None = None
 
 
 def parse_scope(
     payload: dict[str, Any],
     *,
     expected_task_id: int,
+    expected_site_id: str | None = None,
     now: datetime | None = None,
 ) -> Scope:
-    """Validate a signature-verified payload and build a normalized Scope."""
+    """Validate a signature-verified payload and build a normalized Scope.
+
+    A site scope carries ``site_id`` instead of ``task_id``; its task_id is 0.
+    """
 
     now = now or datetime.now(timezone.utc)
     if payload.get("schema") != SCOPE_SCHEMA:
         raise RunnerError(SCOPE_DENIED, "scope file has an unsupported schema")
-    try:
-        task_id = int(payload.get("task_id"))
-    except (TypeError, ValueError) as exc:
-        raise RunnerError(SCOPE_DENIED, "scope task_id is invalid") from exc
-    if task_id != int(expected_task_id):
-        raise RunnerError(SCOPE_DENIED, "scope file belongs to a different task")
+    if expected_site_id is not None:
+        if payload.get("site_id") != expected_site_id or "task_id" in payload:
+            raise RunnerError(SCOPE_DENIED, "scope file belongs to a different site")
+        task_id = 0
+    else:
+        try:
+            task_id = int(payload.get("task_id"))
+        except (TypeError, ValueError) as exc:
+            raise RunnerError(SCOPE_DENIED, "scope task_id is invalid") from exc
+        if task_id != int(expected_task_id):
+            raise RunnerError(SCOPE_DENIED, "scope file belongs to a different task")
 
     issued_at = _parse_dt(payload.get("issued_at"), "issued_at")
     expires_at = _parse_dt(payload.get("expires_at"), "expires_at")
@@ -426,6 +439,7 @@ def parse_scope(
         exclude_domains=tuple(exclude_domains),
         exclude_ips=frozenset(exclude_ips),
         exclude_nets=tuple(exclude_nets),
+        site_id=expected_site_id,
     )
 
 
@@ -445,14 +459,21 @@ def load_scope_payload(
     key: bytes,
     expected_task_id: int,
     now: datetime | None = None,
+    expected_site_id: str | None = None,
 ) -> Scope:
     if not verify_scope_signature(payload, key):
         raise RunnerError(SCOPE_DENIED, "scope signature verification failed")
-    return parse_scope(payload, expected_task_id=expected_task_id, now=now)
+    return parse_scope(
+        payload,
+        expected_task_id=expected_task_id,
+        expected_site_id=expected_site_id,
+        now=now,
+    )
 
 
 class ScopeStore:
-    """Loads and verifies ``<scope_dir>/<task_id>.json`` with a short cache."""
+    """Loads and verifies ``<scope_dir>/<task_id>.json`` or
+    ``<scope_dir>/site-<uuid>.json`` with a short cache."""
 
     def __init__(
         self,
@@ -464,13 +485,15 @@ class ScopeStore:
         self.scope_dir = Path(scope_dir)
         self.key = key
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._cache: dict[int, tuple[int, int, float, Scope]] = {}
+        self._cache: dict[int | str, tuple[int, int, float, Scope]] = {}
         self._lock = threading.Lock()
 
-    def load(self, task_id: int) -> Scope:
-        if not isinstance(task_id, int) or task_id <= 0:
+    def load(self, task_id: int | str) -> Scope:
+        site = _SITE_SCOPE.fullmatch(task_id) if isinstance(task_id, str) else None
+        if site is None and (not isinstance(task_id, int) or task_id <= 0):
             raise RunnerError(SCOPE_MISSING, "task_id is required to load a scope")
-        path = self.scope_dir / f"{int(task_id)}.json"
+        name = task_id if site else str(int(task_id))
+        path = self.scope_dir / f"{name}.json"
         try:
             stat = path.stat()
         except FileNotFoundError as exc:
@@ -486,7 +509,7 @@ class ScopeStore:
 
         now_mono = time.monotonic()
         with self._lock:
-            cached = self._cache.get(int(task_id))
+            cached = self._cache.get(name)
         if (
             cached
             and cached[0] == stat.st_mtime_ns
@@ -506,10 +529,14 @@ class ScopeStore:
         if not isinstance(payload, dict):
             raise RunnerError(SCOPE_DENIED, "scope file is not a JSON object")
         scope = load_scope_payload(
-            payload, self.key, int(task_id), now=self._now()
+            payload,
+            self.key,
+            0 if site else int(task_id),
+            now=self._now(),
+            expected_site_id=site.group(1) if site else None,
         )
         with self._lock:
-            self._cache[int(task_id)] = (
+            self._cache[name] = (
                 stat.st_mtime_ns,
                 stat.st_size,
                 now_mono,
@@ -522,7 +549,7 @@ class ScopeStore:
             if task_id is None:
                 self._cache.clear()
             else:
-                self._cache.pop(int(task_id), None)
+                self._cache.pop(str(int(task_id)), None)
 
 
 @dataclass(frozen=True)
@@ -673,7 +700,9 @@ class ScopeAuthorizer:
             effective_rate=self.effective_rate(None),
         )
 
-    def authorize_domain(self, value: str) -> Authorization:
+    def check_domain(self, value: str) -> str:
+        """Scope membership of a host name, without resolving it."""
+
         host = normalize_domain(_norm_target(value))
         if host.startswith("*."):
             raise RunnerError(
@@ -693,6 +722,10 @@ class ScopeAuthorizer:
                 f"domain {host} is excluded by the task scope",
                 details={"target": host},
             )
+        return host
+
+    def authorize_domain(self, value: str) -> Authorization:
+        host = self.check_domain(value)
         resolved = self._resolve(host)
         if not resolved:
             raise RunnerError(

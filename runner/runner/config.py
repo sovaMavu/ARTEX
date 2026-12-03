@@ -19,6 +19,9 @@ class ConfigError(ValueError):
     pass
 
 
+DEFAULT_USER_AGENT = "WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)"
+
+
 def _env_int(
     env: Mapping[str, str],
     name: str,
@@ -69,6 +72,8 @@ class Config:
     host: str = "0.0.0.0"
     port: int = 8899
     max_request_bytes: int = 1_048_576
+    toolset: str = "net"
+    user_agent: str = DEFAULT_USER_AGENT
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -112,6 +117,13 @@ class Config:
             if r.strip()
         )
 
+        toolset = (env.get("RUNNER_TOOLSET") or "net").strip().lower()
+        if toolset not in {"net", "web"}:
+            raise ConfigError("RUNNER_TOOLSET must be net or web")
+        user_agent = (env.get("RUNNER_USER_AGENT") or DEFAULT_USER_AGENT).strip()
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in user_agent):
+            raise ConfigError("RUNNER_USER_AGENT must not contain control characters")
+
         return cls(
             token=token,
             scope_key=key,
@@ -139,6 +151,8 @@ class Config:
             max_request_bytes=_env_int(
                 env, "MAX_REQUEST_BYTES", 1_048_576, 1024, 16 * 1024 * 1024
             ),
+            toolset=toolset,
+            user_agent=user_agent,
         )
 
     def net_pack_enabled(self) -> bool:

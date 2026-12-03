@@ -1,0 +1,28 @@
+{
+  "comment": "Made by netlify/functions/lib/kernel/signed-request.mjs in webtoget-platform. Both repos check that their verifier accepts every case at `now` and refuses it with a changed body.",
+  "secret": "test-engine-secret-not-a-real-key",
+  "now": 1796342400000,
+  "cases": [
+    {
+      "method": "POST",
+      "path": "/engine/v1/changes",
+      "body": "{\"cursor\":null,\"limit\":100}",
+      "bodySha256": "58c1d2eb7f72a9c4c50ecd40adb58319200f11ec1dab06580f937e22df3d81e4",
+      "header": "t=1796342400,v1=25c9886305ed2339958b17bad9bf9c7ac051caa46e54d5504b03a72eb6b4292d"
+    },
+    {
+      "method": "GET",
+      "path": "/engine/v1/health",
+      "body": "",
+      "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "header": "t=1796342400,v1=fc12a125f7ba1e103fd6bd27b44cac4dcc6b9bcf21895e712c9539911b9c55d8"
+    },
+    {
+      "method": "PUT",
+      "path": "/engine/v1/sites/0b6c3a9e-5d4f-4c2b-9a1e-7f3d2c1b0a99",
+      "body": "{\"orgId\":\"6a1f0c2e-1b2d-4e3f-8a9b-0c1d2e3f4a5b\",\"host\":\"eksempel.no\",\"startUrl\":\"https://eksempel.no/\",\"state\":\"on\",\"config\":{\"watchedPages\":[\"https://eksempel.no/\"],\"forms\":[],\"checks\":{\"links\":true,\"forms\":false,\"software\":true,\"headers\":true}},\"scopeVersion\":1}",
+      "bodySha256": "46fa90ec31bc726a650ab089392ffccc1c3d2ff5c77a3709401b3c5b0d09102c",
+      "header": "t=1796342400,v1=b938fa3faf9531efbc419152c2a2fd7913a0d42973affa294b9504f92948a2ac"
+    }
+  ]
+}
