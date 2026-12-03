@@ -60,11 +60,22 @@ jobs:
           node-version: 22
       - name: Run the end-to-end checks
         run: node scripts/engine-e2e.mjs
+      - name: Diagnose
+        if: failure()
+        run: |
+          set +e
+          echo "artex resolves web-runner:"; $COMPOSE exec -T artex getent hosts web-runner
+          echo "control network -> web-runner /healthz:"
+          docker run --rm --network vakt_control curlimages/curl:8.11.1 -sS -m 5 -w ' %{http_code}\n' http://web-runner:8899/healthz
+          echo "web-runner -> test site:"; $COMPOSE exec -T web-runner curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://vakt-test.example/
+          echo "engine health:"; curl -sS -m 5 http://127.0.0.1:8790/engine/v1/health -o /dev/null -w '%{http_code}\n'
+          docker network ls
+          docker inspect --format '{{.Name}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}' $($COMPOSE ps -q)
       - name: Logs
         if: always()
         run: |
           $COMPOSE ps
-          $COMPOSE logs --no-color --tail 300 artex web-runner testsite
+          $COMPOSE logs --no-color --tail 2000 artex web-runner testsite
       - name: Stop
         if: always()
         run: $COMPOSE down -v

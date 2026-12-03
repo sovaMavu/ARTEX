@@ -290,7 +290,12 @@ func (s *Service) call(ctx context.Context, j *job, tool string, in map[string]a
 		}
 	}
 	j.requests = append(j.requests, request{At: s.now().UTC(), Tool: tool, Target: target})
-	return s.run.call(ctx, j.site.Host, tool, in, out)
+	err := s.run.call(ctx, j.site.Host, tool, in, out)
+	if err != nil && ctx.Err() == nil {
+		// A runner fault is an error result, which the feed does not carry for up: the log is where it shows.
+		log.Printf("[vakt] site %s %s: %v", j.site.ID, tool, err)
+	}
+	return err
 }
 
 // minDegradedFailing: one or two failing sites say nothing about the engine's
