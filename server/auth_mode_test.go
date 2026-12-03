@@ -135,7 +135,8 @@ func TestRequireAuthDockerProxyTopology(t *testing.T) {
 	}
 }
 
-func TestRequireAuthRejectsPublicPeer(t *testing.T) {	s := openServer()
+func TestRequireAuthRejectsPublicPeer(t *testing.T) {
+	s := openServer()
 	h, ran := next()
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "/api/tasks", nil)
