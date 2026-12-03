@@ -100,6 +100,14 @@ services:
       - /run:size=64m
     # Chromium needs shared memory beyond Docker's 64 MB default.
     shm_size: 1g
+    # A runner whose /healthz does not answer is not merely slow: it writes every thread's stack to the log and stops,
+    # and the restart policy brings it back.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -m 5 http://127.0.0.1:8899/healthz >/dev/null || { kill -USR1 1; sleep 2; kill 1; exit 1; }"]
+      interval: 30s
+      timeout: 15s
+      start_period: 20s
+      retries: 1
     pids_limit: 512
     mem_limit: 2g
     restart: unless-stopped

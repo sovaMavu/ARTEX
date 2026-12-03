@@ -78,6 +78,7 @@ jobs:
         if: always()
         run: |
           $COMPOSE ps
+          echo "web-runner restarts: $(docker inspect -f '{{.RestartCount}}' vakt-web-runner-1)"
           $COMPOSE logs --no-color --tail 2000 artex web-runner testsite
       - name: Stop
         if: always()
