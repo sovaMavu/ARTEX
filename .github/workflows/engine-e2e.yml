@@ -71,6 +71,9 @@ jobs:
           echo "engine health:"; curl -sS -m 5 http://127.0.0.1:8790/engine/v1/health -o /dev/null -w '%{http_code}\n'
           docker network ls
           docker inspect --format '{{.Name}} {{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.IPAddress}} {{end}}' $($COMPOSE ps -q)
+          echo "web-runner processes and thread stacks:"
+          $COMPOSE exec -T web-runner sh -c 'ls /proc | grep -E "^[0-9]+$" | wc -l'
+          $COMPOSE kill -s USR1 web-runner; sleep 3
       - name: Logs
         if: always()
         run: |

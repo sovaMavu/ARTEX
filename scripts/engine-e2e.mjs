@@ -108,7 +108,10 @@ async function main() {
   const on = await put('on');
   check('PUT site on answers 200', on.status === 200, JSON.stringify(on.json));
   const mine = (type, extra = () => true) => (e) => e.siteId === siteId && e.type === type && extra(e);
-  await waitFor('baseline within one tick', mine('baseline.ready'), 6 * MINUTE);
+  if (!(await waitFor('baseline within one tick', mine('baseline.ready'), 4 * MINUTE))) {
+    console.error('\nNo baseline: the rest would only wait. Stopping here.');
+    process.exit(1);
+  }
   await waitFor('the site is up', mine('check.result', (e) => e.data.check === 'up' && e.data.status === 'ok'), 7 * MINUTE);
 
   log('stopping the test website');

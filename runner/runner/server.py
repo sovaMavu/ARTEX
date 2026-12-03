@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import atexit
+import faulthandler
 import logging
 import secrets
+import signal
 import sys
 from typing import Any, Awaitable, Callable
 
@@ -190,6 +192,9 @@ def main() -> None:
         sys.stderr.write(f"runner configuration error: {exc}\n")
         raise SystemExit(2)
     configure_logging(config.log_level)
+    # `docker kill -s USR1 <container>` prints every thread's stack: the way to see where a hung call waits.
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     app = build_app(config)
     uvicorn_log_level = "warning" if config.log_level == "warn" else config.log_level
     uvicorn.run(
