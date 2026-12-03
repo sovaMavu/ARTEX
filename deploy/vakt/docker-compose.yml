@@ -66,6 +66,7 @@ services:
     volumes:
       - artexdata:/app/data
       - artexkeys:/app/keys
+      - scopes:/app/data/scopes
     networks:
       - default
       - control
@@ -83,16 +84,13 @@ services:
       RUNNER_USER_AGENT: ${ENGINE_USER_AGENT:-WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)}
       HOME: /tmp
     volumes:
-      - type: volume
-        source: artexdata
-        target: /scopes
-        read_only: true
-        volume:
-          subpath: scopes
+      - scopes:/scopes:ro
       - runnerdata:/artifacts
     networks:
       - control
       - egress
+    # artex writes the signed scope files root:root 0640; the runner (uid 10001) reads them through the group.
+    group_add: ["0"]
     cap_drop: [ALL]
     security_opt:
       - "no-new-privileges:true"
@@ -130,5 +128,6 @@ volumes:
   pgdata:
   artexdata:
   artexkeys:
+  scopes:
   runnerdata:
   caddydata:

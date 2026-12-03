@@ -1,0 +1,70 @@
+name: engine-e2e
+
+# engine-vakt end to end: builds the vakt and web-runner images from this checkout, starts the compose stack with a
+# test website (deploy/e2e) and runs scripts/engine-e2e.mjs against the engine API. About 30 minutes, most of it
+# waiting for the five-minute checks.
+on:
+  pull_request:
+    paths:
+      - "engineapi/**"
+      - "vakt/**"
+      - "runner/**"
+      - "deploy/**"
+      - "scripts/engine-e2e.mjs"
+      - "Dockerfile.vakt"
+      - ".github/workflows/engine-e2e.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: engine-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vakt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      COMPOSE: docker compose -f deploy/vakt/docker-compose.yml -f deploy/e2e/docker-compose.e2e.yml
+      ENGINE_URL: http://127.0.0.1:8790
+      ENGINE_HOST: vakt.e2e.invalid
+      OPENROUTER_API_KEY: e2e-no-model-calls
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the vakt image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.vakt
+          load: true
+          tags: artex-vakt:e2e
+          cache-from: type=gha,scope=artex-vakt
+      - name: Build the web-runner image
+        uses: docker/build-push-action@v6
+        with:
+          context: runner
+          file: runner/Dockerfile.web
+          load: true
+          tags: artex-web-runner:e2e
+          cache-from: type=gha,scope=artex-web-runner
+      - name: Secrets for this run
+        run: |
+          for name in POSTGRES_PASSWORD ENGINE_SECRET RUNNER_TOKEN; do
+            value=$(openssl rand -hex 32); echo "::add-mask::$value"; echo "$name=$value" >> "$GITHUB_ENV"
+          done
+          value=$(openssl rand -base64 32); echo "::add-mask::$value"; echo "SCOPE_KEY=$value" >> "$GITHUB_ENV"
+      - name: Start the stack
+        run: $COMPOSE up -d --wait --wait-timeout 180 postgres artex web-runner testsite
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the end-to-end checks
+        run: node scripts/engine-e2e.mjs
+      - name: Logs
+        if: always()
+        run: |
+          $COMPOSE ps
+          $COMPOSE logs --no-color --tail 300 artex web-runner testsite
+      - name: Stop
+        if: always()
+        run: $COMPOSE down -v
