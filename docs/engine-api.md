@@ -229,11 +229,17 @@ For the web-runner and for staff reading the console; the platform sees none of 
 - **Each site** has its own ARTEX company `site-<siteId>` whose scope is the same hosts.
 - **Triage and retest** run as ARTEX tasks named `vakt-triage <host>` and `vakt-retest <host>`: the site's company,
   coverage off, a 30-minute timeout, the target gate on, and the site's hosts pinned on every port through approved
-  request rows, as a person's approval pins them. The task description is the prompt of agent `vakt_triage` or
+  request rows, as a person's approval pins them. The pins are name-only (as behind the egress proxy): CDN addresses
+  rotate, and the web-runner checks the scope by name and pins the address per call. The task description is the prompt of agent `vakt_triage` or
   `vakt_retest` (seeded from `BuiltinPromptSeeds()`, editable in the console's agent management) filled with the
   page, the new items and the scope to pass. The agent passes `"scope": "site-<siteId>"` to the `web_runner` tools: a
   description is written before its task has an id, and ARTEX shows a worker no task id. The task's own
   `<taskId>.json` scope file holds the same hosts.
+- **Tools.** On the vakt build every agent of the process reaches websites only through `mcp__web_runner__*`
+  (`guard.RestrictTools(vakt.AllowTool)`): Bash, shells, WebFetch, web search, every other MCP server, custom and
+  platform tools are blocked before any rule or gate; ARTEX's own store tools and local file tools pass.
+- **Watched pages** picked at baseline are the start page and the first `internalLinks` entry that looks like the
+  contact page.
 - **The `web_runner` MCP server** (`{ARTEX_WEB_RUNNER_URL}/mcp`, bearer header) is seeded once when absent; its
   tools are unlocked only by the skills `vakt-triage` and `vakt-retest`, which the engine makes visible to the
   worker agent.

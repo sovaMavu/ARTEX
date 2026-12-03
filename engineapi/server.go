@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/vakt"
 )
 
@@ -64,6 +65,9 @@ func Start(ctx context.Context, pg *db.DB, tasks vakt.Tasks, version string) (*S
 			return nil, err
 		}
 		s.vakt = vakt.New(pg, tasks, cfg)
+		// D5 in code: on this engine no agent reaches a website but through the web-runner.
+		guard.RestrictTools(vakt.AllowTool)
+		log.Printf("[engine] vakt build: agents may reach websites only through the web_runner tools")
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

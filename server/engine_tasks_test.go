@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/vakt"
 )
 
 type fixedResolver map[string]string
@@ -47,13 +50,45 @@ func TestStartEngineTaskPinsTheSiteHosts(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, p := range pins {
-		if p.Status != db.TargetPinActive || p.Port != 0 || p.InterceptID == nil || len(p.PinnedIPs) != 1 {
+		if p.Status != db.TargetPinActive || p.Port != 0 || p.InterceptID == nil || len(p.PinnedIPs) != 1 || !p.NameOnlyEffective {
 			t.Fatalf("pin = %+v", p)
 		}
 		got[p.Host] = p.PinnedIPs[0]
 	}
 	if len(got) != 2 || got["eksempel.no"] != "192.0.2.10" || got["www.eksempel.no"] != "192.0.2.11" {
 		t.Fatalf("pins = %v, want the two hosts that resolve", got)
+	}
+
+	// A rotating CDN answer is covered: the pin holds the name, not the address.
+	g.m.interceptor.SetResolver(fixedResolver{"eksempel.no": "198.51.100.7"})
+	ref := task.targetScope(time.Second)
+	if reqs, res := g.m.interceptor.CheckTargets(context.Background(), ref, "mcp__web_runner__page_snapshot",
+		[]byte(`{"scope":"site-x","url":"https://eksempel.no/","as":"browser"}`)); len(reqs) != 0 || res.Code != "" {
+		t.Fatalf("a new address of a pinned host raised %v %+v", reqs, res)
+	}
+
+	// On the vakt build the task's agents reach websites only through the web-runner.
+	guard.RestrictTools(vakt.AllowTool)
+	t.Cleanup(func() { guard.RestrictTools(nil) })
+	for _, c := range []struct {
+		tool, input string
+		blocked     bool
+	}{
+		{"Bash", `{"command":"echo hi"}`, true},
+		{"WebFetch", `{"url":"https://eksempel.no/"}`, true},
+		{"mcp__browser__browser_navigate", `{"url":"https://eksempel.no/"}`, true},
+		{"ExecuteExtraTool", `{"tool_name":"mcp__kali_runner__net_nmap","params":{}}`, true},
+		{"mcp__web_runner__page_snapshot", `{"scope":"site-x","url":"https://eksempel.no/","as":"browser"}`, false},
+		{"ExecuteExtraTool", `{"tool_name":"mcp__web_runner__http_get","params":{"scope":"site-x","url":"https://eksempel.no/"}}`, false},
+		{"record_fact", `{"summary":"x"}`, false},
+	} {
+		blocked, msg, _ := task.Guard.Hooks().PreToolUse(context.Background(), c.tool, []byte(c.input))
+		if blocked != c.blocked || (blocked && !strings.Contains(msg, "web_runner")) {
+			t.Errorf("worker %s: blocked=%v %q, want blocked=%v", c.tool, blocked, msg, c.blocked)
+		}
+	}
+	if blocked, _, _ := task.TargetGuard.Hooks().PreToolUse(context.Background(), "Bash", []byte(`{"command":"echo hi"}`)); !blocked {
+		t.Error("planner Bash was not blocked")
 	}
 }
 

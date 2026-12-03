@@ -16,11 +16,44 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
+
+// toolPolicy, when set, restricts the tools of every session of the process.
+var toolPolicy atomic.Pointer[func(tool string) bool]
+
+// RestrictTools makes every Guard of the process block a call whose tool allow
+// refuses, before any rule, judge or gate; nil lifts it. ExecuteExtraTool is
+// judged by the tool it dispatches. The vakt build uses it so its agents reach
+// websites only through the web-runner.
+func RestrictTools(allow func(tool string) bool) {
+	if allow == nil {
+		toolPolicy.Store(nil)
+		return
+	}
+	toolPolicy.Store(&allow)
+}
+
+// restricted reports whether the process policy refuses the call.
+func restricted(ev hook.Event) bool {
+	p := toolPolicy.Load()
+	if p == nil {
+		return false
+	}
+	name := ev.ToolName
+	if name == "ExecuteExtraTool" {
+		var in struct {
+			ToolName string `json:"tool_name"`
+		}
+		_ = json.Unmarshal(ev.Input, &in)
+		name = in.ToolName // empty when it names nothing: refused like any unknown tool
+	}
+	return !(*p)(name)
+}
 
 // AuditEntry records one gated tool call.
 type AuditEntry struct {
@@ -83,6 +116,14 @@ func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	cmd := toolAuditCommand(ev)
+	if restricted(ev) {
+		reason := "on this engine websites are reached only through the web_runner tools; " + ev.ToolName + " is not available"
+		if g.interceptor != nil {
+			g.interceptor.Log(intercept.WithCall(ctx, ev.ToolName, ev.Input), intercept.ConvIDFromContext(ctx),
+				intercept.Decision{Action: "deny", Message: reason}, ev.ToolName, ev.Input, "denied")
+		}
+		return g.block(ev.ToolName, systemBlockMessage(reason), cmd)
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
