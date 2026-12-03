@@ -196,8 +196,10 @@ Every tool takes `scope`: a decimal ARTEX task id (`<id>.json`) or
 `site-<uuid>` (`site-<uuid>.json`, lower-case UUID, written by the vakt
 engine). A site file is the scope file above with `"site_id": "<uuid>"` in
 place of `task_id`, signed the same way; its `policy` object is still required.
-Hosts must be in `domains`; resolved addresses must be public unless the task
-scope lists them; the browser goes through an in-process proxy that checks and
+Hosts must be in `domains`; resolved addresses must be public unless the
+scope's `ips`/`cidrs` list them (task and site scopes alike; loopback,
+link-local, multicast, `0.0.0.0/8` and, for site scopes, the runner's own
+address and gateway are refused anyway); the browser goes through an in-process proxy that checks and
 pins every connection, redirect hops included. Manners: one request a second
 per host, two sites at a time, robots.txt for `crawl_links`, and every
 outgoing request in `ARTIFACT_ROOT/requests/<UTC date>.jsonl`, kept 30 days.

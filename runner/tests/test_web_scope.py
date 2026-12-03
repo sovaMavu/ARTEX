@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client
 
 from runner.errors import SCOPE_DENIED, SCOPE_MISSING, RunnerError
-from runner.scope import ScopeStore
+from runner.scope import ScopeAuthorizer, ScopeStore
 from runner.server import build_app, build_server
 from runner.tools import web
 
@@ -126,6 +126,53 @@ def test_private_address_is_allowed_when_the_task_scope_lists_it(web_runner, web
     assert out["ok"] is True and out["result"]["status"] == 200
     excluded = web_runner.call("http_get", {"scope": str(TASK_ID), "url": "http://admin.example.com/"})
     assert excluded["error"]["code"] == "out_of_scope"
+
+
+def use_site_scope(runner, web_config, **overrides):
+    write_site_scope(web_config.scope_dir, site_scope_payload(**overrides))
+    runner.scopes.invalidate()
+    return ScopeAuthorizer(runner.scopes.load(SITE_SCOPE), resolver=web._resolve)
+
+
+def refused(runner, authz, url: str, host: str) -> bool:
+    """Refused on the plain HTTP path and on the browser proxy path."""
+
+    out = runner.call("http_get", {"scope": SITE_SCOPE, "url": url})
+    with pytest.raises(RunnerError) as exc:
+        runner._browser_allow(authz, set(), host, 80)
+    return out["error"] is not None and out["error"]["code"] == "out_of_scope" and exc.value.code == SCOPE_DENIED
+
+
+@pytest.mark.parametrize("address", ["172.16.5.5", "172.31.255.1", "10.1.2.3"])
+def test_site_scope_without_cidrs_refuses_private_addresses(web_runner, web_site, web_config, monkeypatch, address):
+    authz = use_site_scope(web_runner, web_config)
+    monkeypatch.setattr("runner.scope._system_resolve", lambda _host: [address])
+    assert refused(web_runner, authz, "http://site.example/", "site.example")
+    assert web_site.hits == []
+
+
+def test_site_scope_cidr_allows_a_private_address(web_runner, web_site, web_config, monkeypatch):
+    authz = use_site_scope(web_runner, web_config, cidrs=["172.16.0.0/12"])
+    monkeypatch.setattr("runner.scope._system_resolve", lambda _host: ["172.18.0.3"])
+    web_site.routes["/"] = (200, HTML, "testside")
+    out = web_runner.call("http_get", {"scope": SITE_SCOPE, "url": "http://www.site.example/"})
+    assert out["ok"] is True and out["result"]["status"] == 200
+    assert web_runner._browser_allow(authz, set(), "www.site.example", 80) == ["172.18.0.3"]
+    # The cidr opens the site's own hosts only; a third-party host on it stays refused.
+    with pytest.raises(RunnerError):
+        web_runner._browser_allow(authz, {"cdn.example.net"}, "cdn.example.net", 443)
+
+
+def test_cidr_never_unblocks_metadata_or_the_runners_own_address(web_runner, web_site, web_config, monkeypatch):
+    authz = use_site_scope(web_runner, web_config, cidrs=["169.254.0.0/16", "10.20.0.0/24"], ips=["10.20.0.2"])
+    monkeypatch.setattr("runner.scope._system_resolve", lambda _host: ["169.254.169.254"])
+    assert refused(web_runner, authz, "http://site.example/", "site.example")
+
+    monkeypatch.setattr("runner.scope.local_interface_ips", lambda: {"10.20.0.2"})
+    monkeypatch.setattr("runner.scope._system_resolve", lambda _host: ["10.20.0.2"])
+    authz = ScopeAuthorizer(web_runner.scopes.load(SITE_SCOPE), resolver=web._resolve)
+    assert refused(web_runner, authz, "http://site.example/", "site.example")
+    assert web_site.hits == []
 
 
 def test_ip_literals_and_excluded_ports(web_runner, web_config):

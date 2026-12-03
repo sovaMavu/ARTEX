@@ -1163,6 +1163,9 @@ class WebRunner:
         scope = authz.scope
         for raw in ips:
             ip = ipaddress.ip_address(raw)
+            if scope.site_id and ip in authz.protected_ips:
+                # A task scope may list these exactly (net runner rule); a site scope never reaches them.
+                raise RunnerError(SCOPE_DENIED, f"{host} resolves to the runner's own address or gateway")
             listed = ip in scope.ips_set or any(ip.version == n.version and ip in n for n in scope.nets)
             if not (_public(ip) or listed):
                 raise RunnerError(SCOPE_DENIED, f"{host} resolves to {ip}, which is not a public address")
@@ -1182,6 +1185,16 @@ class WebRunner:
             return True
         except RunnerError:
             return False
+
+    def _browser_allow(self, authz: ScopeAuthorizer, asked_for: set[str], host: str, port: int) -> list[str]:
+        """Where the browser's proxy may connect: scoped hosts by the scope's
+        rules, other hosts only if the page asked for them and they are public."""
+
+        if self._in_scope(authz, host):
+            return self._pin(authz, host, port)
+        if host in asked_for:
+            return _public_ips(host)
+        raise RunnerError(SCOPE_DENIED, f"{host} is outside the scope and was not requested by the page")
 
     def _log(self, scope: str, method: str, url: str, status: int | None, error: str | None) -> None:
         audit.request(self._log_dir, scope=scope, method=method, url=url[:2000], status=status, error=error)
@@ -1334,11 +1347,7 @@ class WebRunner:
 
         def allow(h: str, p: int) -> list[str]:
             try:
-                if self._in_scope(authz, h):
-                    return self._pin(authz, h, p)
-                if h in asked_for:
-                    return _public_ips(h)
-                raise RunnerError(SCOPE_DENIED, f"{h} is outside the scope and was not requested by the page")
+                return self._browser_allow(authz, asked_for, h, p)
             except (RunnerError, _NetError):
                 port_part = "" if p in (80, 443) else f":{p}"
                 state["blocked"].append(f"{'https' if p == 443 else 'http'}://{h}{port_part}/")
