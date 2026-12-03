@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="nb">
+<head><title>Kontakt</title></head>
+<body>
+<form action="/kontakt/send" method="post" class="wpcf7-form">
+  <label>Navn <input type="text" name="your-name" aria-required="true"></label>
+  <label for="ep">E-post</label><input type="email" id="ep" name="your-email" required>
+  <input type="tel" name="your-phone" placeholder="Telefon">
+  <textarea name="your-message" required></textarea>
+  <div style="display:none"><input type="text" name="your-website"></div>
+  <input type="checkbox" name="consent" required> Jeg godtar personvernerklæringen
+  <input type="hidden" name="_wpcf7" value="12">
+  <input type="submit" value="Send">
+</form>
+<form action="https://forms.example.org/f/abc" method="post">
+  <input name="email" type="email" required>
+  <div class="g-recaptcha" data-sitekey="not-a-real-key"></div>
+</form>
+<form><input type="file" name="cv" required><input type="password" name="pw"></form>
+</body>
+</html>

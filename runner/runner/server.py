@@ -16,6 +16,7 @@ from starlette.routing import Route
 
 from . import audit
 from .config import Config, ConfigError
+from .tools import web
 from .tools.net import Runner, register_tools
 
 logger = logging.getLogger("artex.runner")
@@ -95,7 +96,7 @@ class BodyLimitMiddleware:
 
 
 class BearerAuthMiddleware:
-    """Constant-time bearer auth for the MCP endpoint only."""
+    """Constant-time bearer auth for one path and everything under it."""
 
     def __init__(self, app: Any, token: str, path: str = "/mcp") -> None:
         self.app = app
@@ -105,7 +106,7 @@ class BearerAuthMiddleware:
     async def __call__(self, scope: dict[str, Any], receive: ASGIReceive, send: ASGISend) -> None:
         if scope.get("type") == "http":
             request_path = str(scope.get("path") or "").rstrip("/")
-            if request_path == self._path:
+            if request_path == self._path or request_path.startswith(self._path + "/"):
                 headers = Headers(scope=scope)
                 authorization = headers.get("authorization") or ""
                 scheme, _, value = authorization.partition(" ")
@@ -125,9 +126,14 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-def build_server(config: Config) -> tuple[FastMCP, Runner]:
+def build_server(config: Config) -> tuple[FastMCP, Runner | web.WebRunner]:
     """Create the FastMCP server and the typed tool runner."""
 
+    if config.toolset == "web":
+        mcp = FastMCP("web_runner")
+        web_runner = web.WebRunner(config)
+        web.register_tools(mcp, web_runner)
+        return mcp, web_runner
     mcp = FastMCP("kali_runner")
     runner = Runner(config)
     if config.net_pack_enabled():
@@ -147,15 +153,21 @@ def build_app(config: Config) -> Any:
         return JSONResponse({"status": "ok"})
 
     app.router.routes.insert(0, Route("/healthz", healthz, methods=["GET"]))
+    if isinstance(runner, web.WebRunner):
+        app.router.routes.insert(0, web.http_route(runner))
     # Last added middleware is outermost: auth runs before body buffering, so
     # an unauthenticated oversized request still gets a bare 401.
     app.add_middleware(BodyLimitMiddleware, max_bytes=config.max_request_bytes)
     app.add_middleware(BearerAuthMiddleware, token=config.token, path="/mcp")
+    if isinstance(runner, web.WebRunner):
+        app.add_middleware(BearerAuthMiddleware, token=config.token, path="/tools")
     app.state.runner = runner
-    atexit.register(runner.jobs.shutdown)
+    if isinstance(runner, Runner):
+        atexit.register(runner.jobs.shutdown)
     audit.audit(
         "info",
         event="startup",
+        toolset=config.toolset,
         tool_packs=list(config.tool_packs),
         scope_dir=str(config.scope_dir),
         artifact_root=str(config.artifact_root),
