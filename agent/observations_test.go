@@ -186,7 +186,8 @@ func TestObservationIngestorPersistsAssets(t *testing.T) {
 	}
 
 	var openPorts string
-	if err := d.QueryRow(`SELECT open_ports::text FROM assets WHERE type='ip' AND ip=$1`, ip).Scan(&openPorts); err != nil {
+	// open_ports is JSONB[]: its plain ::text is an array literal with escaped quotes.
+	if err := d.QueryRow(`SELECT array_to_json(open_ports)::text FROM assets WHERE type='ip' AND ip=$1`, ip).Scan(&openPorts); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(openPorts, `"port": 22`) || !strings.Contains(openPorts, `"port": 80`) {
