@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -316,6 +317,23 @@ def test_mcp_call_uses_the_same_checks(web_config, web_runner):
     assert denied["schema"] == "artex.webrunner.v1"
     assert denied["error"]["code"] == "out_of_scope"
     assert crawler["error"]["code"] == "out_of_scope"
+
+
+def test_a_slow_mcp_tool_leaves_the_event_loop_free(web_config, monkeypatch):
+    mcp, runner = build_server(web_config)
+    monkeypatch.setattr(runner, "call", lambda tool, args, **_k: time.sleep(1.0) or {"tool": tool})
+
+    async def run():
+        async with Client(mcp) as client:
+            slow = asyncio.create_task(client.call_tool("crawl_links", {"scope": SITE_SCOPE, "startUrl": "http://site.example/"}))
+            await asyncio.sleep(0.2)
+            started = time.monotonic()
+            await asyncio.sleep(0.05)  # needs the loop while the tool's thread sleeps
+            loop_free = time.monotonic() - started < 0.5
+            await slow
+            return loop_free
+
+    assert asyncio.run(run())
 
 
 def test_screenshots_only_on_the_http_route(web_runner, monkeypatch):
