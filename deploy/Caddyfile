@@ -1,0 +1,17 @@
+# The only door to an engine from outside: /engine/v1/* on HTTPS, with a body limit. Everything else is 404;
+# the console stays on the host's localhost and is reached through an SSH tunnel.
+{$ENGINE_HOST} {
+	@engine path /engine/v1/*
+	handle @engine {
+		request_body {
+			max_size 256KB
+		}
+		reverse_proxy artex:8790
+	}
+	handle {
+		respond 404
+	}
+	log {
+		output stdout
+	}
+}

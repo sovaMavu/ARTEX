@@ -1,0 +1,26 @@
+# End-to-end test of engine-vakt in GitHub Actions (.github/workflows/engine-e2e.yml): locally built images, the
+# engine API published on the runner's localhost instead of Caddy, and a test website on the egress network.
+services:
+  artex:
+    image: artex-vakt:e2e
+    environment:
+      ARTEX_VAKT_SCOPE_TEST_CIDRS: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      ARTEX_VAKT_SITE_MONTHLY_TOKENS: "0"
+    ports:
+      - "127.0.0.1:8790:8790"
+
+  web-runner:
+    image: artex-web-runner:e2e
+
+  caddy:
+    profiles: ["off"]
+
+  testsite:
+    image: nginx:1.27-alpine
+    volumes:
+      - ../e2e/site:/usr/share/nginx/html:ro
+    networks:
+      egress:
+        aliases:
+          - vakt-test.example
+          - www.vakt-test.example
