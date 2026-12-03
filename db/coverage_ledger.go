@@ -38,6 +38,10 @@ const (
 // per run: a revive to running clears it (ApplyTaskAdmission, SetStatus).
 const EndReasonBudget = "budget"
 
+// EndReasonStopped is the end_reason of a task ended by the stop control. It
+// is final: admission never revives such a task (Manager.ApplyTaskAdmission).
+const EndReasonStopped = "stopped"
+
 // Ledger field limits (characters, after normalisation). Over a limit the write
 // is refused, never truncated.
 const (

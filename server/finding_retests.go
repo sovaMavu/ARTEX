@@ -88,32 +88,8 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if a == nil || !a.Enabled {
-		writeErr(w, 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management")
-		return
-	}
-	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
-		t, err := pg.GetTool(key)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
-			writeErr(w, 409, "enable and bind the tool for the retest agent: "+key)
-			return
-		}
-	}
-	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
-		writeErr(w, 503, s.chatUnavailableReason())
-		return
-	}
-	if s.ctx.Err() != nil {
-		writeErr(w, 503, "server is shutting down")
+	if code, msg := s.retestUnavailable(); code != 0 {
+		writeErr(w, code, msg)
 		return
 	}
 	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
@@ -126,17 +102,52 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
-		busyKey := s.convBusyKey(conv.ID)
-		s.chatMu.Lock()
-		s.chatBusy[busyKey] = true
-		s.chatMu.Unlock()
-		s.runConversation(conv, retest.InitialMessage(), busyKey)
+		s.dispatchRetest(retest, conv)
 	}
 	code := http.StatusOK
 	if created {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
+}
+
+// retestUnavailable checks that a retest can run now: the retester agent and its
+// two tools are enabled, a model answers, and the server is not shutting down.
+// It returns the HTTP status and reason when not, or 0.
+func (s *Server) retestUnavailable() (int, string) {
+	pg := s.m.pg
+	a, err := pg.GetAgentByKey(db.FindingRetestAgentKey)
+	if err != nil {
+		return 500, err.Error()
+	}
+	if a == nil || !a.Enabled {
+		return 409, "the vulnerability retest agent does not exist or is not enabled; configure retester under Agent management"
+	}
+	for _, key := range []string{"get_finding_retest_context", "record_finding_retest_result"} {
+		t, err := pg.GetTool(key)
+		if err != nil {
+			return 500, err.Error()
+		}
+		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
+			return 409, "enable and bind the tool for the retest agent: " + key
+		}
+	}
+	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		return 503, s.chatUnavailableReason()
+	}
+	if s.ctx.Err() != nil {
+		return 503, "server is shutting down"
+	}
+	return 0, ""
+}
+
+// dispatchRetest runs the first turn of a retest conversation just created.
+func (s *Server) dispatchRetest(retest *db.FindingRetest, conv *db.Conversation) {
+	busyKey := s.convBusyKey(conv.ID)
+	s.chatMu.Lock()
+	s.chatBusy[busyKey] = true
+	s.chatMu.Unlock()
+	s.runConversation(conv, retest.InitialMessage(), busyKey)
 }
 
 // Both tools derive the finding from server-owned conversation context. Tool

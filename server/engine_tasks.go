@@ -35,17 +35,21 @@ func (s *Server) StartEngineTask(ctx context.Context, description, goal string, 
 	if err != nil {
 		return 0, err
 	}
-	for _, host := range hosts {
-		if err := s.pinEngineTarget(ctx, id, host); err != nil {
-			log.Printf("[engine] task %d: %s not pinned: %v", id, host, err)
-		}
-	}
+	s.pinEngineTargets(ctx, db.TargetScopeRef{TaskID: id}, hosts)
 	log.Printf("[engine] created task #%d «%s»", id, opts.Name)
 	s.launchTask(t, description+" "+goal, false)
 	return id, nil
 }
 
-func (s *Server) pinEngineTarget(ctx context.Context, taskID int64, host string) error {
+func (s *Server) pinEngineTargets(ctx context.Context, scope db.TargetScopeRef, hosts []string) {
+	for _, host := range hosts {
+		if err := s.pinEngineTarget(ctx, scope, host); err != nil {
+			log.Printf("[engine] %+v: %s not pinned: %v", scope, host, err)
+		}
+	}
+}
+
+func (s *Server) pinEngineTarget(ctx context.Context, scope db.TargetScopeRef, host string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ips, resolver, at, err := s.m.interceptor.LookupTarget(ctx, host)
@@ -54,8 +58,8 @@ func (s *Server) pinEngineTarget(ctx context.Context, taskID int64, host string)
 	}
 	pg := s.m.PG()
 	reqID, _, err := pg.FindOrCreateTargetRequest(db.TargetRequest{
-		Scope: db.TargetScopeRef{TaskID: taskID}, Host: host, AgentName: "engine", ToolName: "engineapi",
-		Reason: "the monitored site's host, approved by the engine when it started the task",
+		Scope: scope, Host: host, AgentName: "engine", ToolName: "engineapi",
+		Reason: "a host of the site or order the platform sent, approved by the engine when it started the work",
 		Audit: &db.InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
 			Targets: []db.InterceptTarget{{Host: host, Kind: intercept.TargetDomain, ResolvedIPs: ips, Resolver: resolver, ResolvedAt: at,
 				Outcome: "requested", NameOnlyEffective: true}}},
@@ -81,6 +85,44 @@ func (s *Server) PauseEngineTask(taskID int64) error {
 	_, err := s.applyTaskControl(t, "pause")
 	return err
 }
+
+// StopEngineTask stops a task the engine started, as the console's stop does. A
+// task that is gone or already ended is left as it is.
+func (s *Server) StopEngineTask(taskID int64) error {
+	t, ok := s.m.Task(strconv.FormatInt(taskID, 10))
+	if !ok || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return nil
+	}
+	if _, err := s.applyTaskControl(t, "stop"); err != nil && !isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return err
+	}
+	return nil
+}
+
+// StartEngineRetest starts ARTEX's retester on one finding, as the console's
+// retest does, and returns the retest's id; a retest already running for the
+// finding is returned as it is. The retest conversation takes the target gate of
+// the finding's task, and its pins are its own: the engine pins hosts there
+// before the first turn, so the retest reaches them and any other host waits
+// for a person.
+func (s *Server) StartEngineRetest(ctx context.Context, findingID int64, hosts []string) (int64, error) {
+	if code, msg := s.retestUnavailable(); code != 0 {
+		return 0, errors.New(msg)
+	}
+	retest, conv, created, err := s.m.pg.CreateFindingRetest(ctx, findingID, "")
+	if err != nil {
+		return 0, err
+	}
+	if created {
+		s.pinEngineTargets(ctx, db.TargetScopeRef{ConversationID: conv.ID}, hosts)
+		s.dispatchRetest(retest, conv)
+	}
+	return retest.ID, nil
+}
+
+// ReloadInterceptRules makes the next tool call read the intercept rules again,
+// after the engine seeded some.
+func (s *Server) ReloadInterceptRules() { s.m.interceptor.Invalidate() }
 
 // SyncSiteScope writes the signed scope file of one monitored site.
 func (s *Server) SyncSiteScope(siteID string, companyID *int64, domains, cidrs []string) error {
