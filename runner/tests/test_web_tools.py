@@ -472,6 +472,18 @@ def test_rdap_domain_uses_the_iana_bootstrap(web_runner, monkeypatch):
     assert denied.value.code == SCOPE_DENIED
 
 
+def test_rdap_domain_allows_the_registrable_parent_of_a_scoped_host(web_runner, web_config, monkeypatch):
+    from .conftest import site_scope_payload, write_site_scope
+
+    write_site_scope(web_config.scope_dir, site_scope_payload(domains=["shop.site.example", "www.shop.site.example"]))
+    monkeypatch.setattr(web_runner, "_bootstrap", lambda _scope: {"example": "https://rdap.registry.test/"})
+    monkeypatch.setattr(web_runner, "_fetch", lambda *_a, **_k: {"status": 404, "body": "", "error": None})
+    assert call(web_runner, "rdap_domain", domain="site.example")["ok"] is True
+    for outside in ("other.example", "example", "evil-shop.site.example"):
+        out = call(web_runner, "rdap_domain", domain=outside)
+        assert out["ok"] is False and out["error"]["code"] == "out_of_scope", outside
+
+
 def test_lookup_hosts_are_https_only_and_fixed(web_runner):
     with pytest.raises(RunnerError):
         web_runner._fetch(SITE_SCOPE, None, "https://evil.example/", ua="x")

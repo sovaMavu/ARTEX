@@ -659,12 +659,16 @@ def page_facts(page: Page, url: str, hidden: list[dict[str, str]] | None = None)
 
     own = _site_hosts(urlsplit(url).hostname or "")
     outbound: list[dict[str, str]] = []
+    internal: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     parsed_hidden: list[dict[str, str]] = []
     for link in page.links:
-        if urlsplit(link["href"]).hostname in own:
-            continue
         text = " ".join("".join(link["text"]).split())[:200]
+        if urlsplit(link["href"]).hostname in own:
+            if len(internal) < 200 and (link["href"], text) not in seen:
+                seen.add((link["href"], text))
+                internal.append({"href": link["href"], "text": text})
+            continue
         if (link["href"], text) not in seen:
             seen.add((link["href"], text))
             outbound.append({"href": link["href"], "text": text})
@@ -685,6 +689,7 @@ def page_facts(page: Page, url: str, hidden: list[dict[str, str]] | None = None)
         "scriptHosts": _hosts(page.scripts),
         "iframeHosts": _hosts(page.iframes),
         "outboundLinks": outbound,
+        "internalLinks": internal,
         "hiddenLinks": [{"href": h["href"], "text": h["text"], "why": h["why"]} for h in hidden],
         "spamWords": spam_words(every_text),
         "textFingerprint": simhash(text),
@@ -1499,7 +1504,11 @@ class WebRunner:
         return out
 
     def rdap_domain(self, req: RdapIn, authz: ScopeAuthorizer) -> dict[str, Any]:
-        domain = authz.check_domain(req.domain)
+        # The lookup goes to the registry, never to the site, so the registrable parent of a scoped host is allowed.
+        domain = scope_mod.normalize_domain(req.domain)
+        parent = "." in domain and any(h.endswith("." + domain) for h in authz.scope.domains if not h.startswith("*."))
+        if not parent:
+            domain = authz.check_domain(req.domain)
         out: dict[str, Any] = {"registrar": None, "expires": None, "source": None, "error": None}
         try:
             services = self._cached(IANA_BOOTSTRAP, lambda: self._bootstrap(req.scope))

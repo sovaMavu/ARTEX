@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from runner.tools.web import (
     Page,
@@ -48,6 +49,8 @@ def test_page_facts_basics():
         "https://facebook.example.com/hansen",
     ]
     assert facts["outboundLinks"][1]["text"] == "best online casino"
+    internal = [link["href"] for link in facts["internalLinks"]]
+    assert internal and all(urlsplit(href).hostname in {"site.example", "www.site.example"} for href in internal)
     assert "Rørlegger i Hønefoss" in facts["textSample"]
     assert "svarer raskt" in facts["textSample"]
     assert "casino" not in facts["textSample"]
