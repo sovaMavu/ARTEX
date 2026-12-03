@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1
+#
+# The vakt build of ARTEX (engine-vakt, Nettsidevakt): the same Go binary with the
+# embedded console as Dockerfile, and only the two vakt skills. None of today's
+# offensive toolbox (nuclei, sqlmap, ffuf, dalfox, bbot, nmap, hydra, ...), no
+# Playwright, no kali-runner and no offensive skill is in this image: a site that
+# agreed to monitoring cannot receive a security test from it. Pages are read by
+# the web-runner, its own image.
+#
+#   docker build -f Dockerfile.vakt -t artex-vakt .
+#
+# Run with ARTEX_ENGINE_ADDR, ARTEX_ENGINE_BUILD=vakt and the settings of
+# docs/engine-api.md §1.
+
+# ---------------------------------------------------------------- frontend ---
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS web
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web/ ./
+RUN npm run build:static
+
+# ------------------------------------------------------------- Go binary ---
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web /src/web/out ./server/webui/dist
+ARG ARTEX_VERSION=dev
+ARG TARGETOS
+ARG TARGETARCH
+RUN ARTEX_SKIP_FRONTEND=1 \
+    ARTEX_SKIP_NPM_CI=1 \
+    ARTEX_COMPRESS=0 \
+    ARTEX_OUTPUT=/out/artex \
+    ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
+    bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
+
+# ---------------------------------------------------------------- runtime ---
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+# ca-certificates for the model gateway; ripgrep for the agents' file search.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /out/artex /app/artex
+COPY start.sh /app/start.sh
+RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
+    && chmod 0711 /root
+# No setuid or setgid programs: an agent process runs as the executor and must
+# not regain root through one.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY skills/vakt-triage/ /app/skills/vakt-triage/
+COPY skills/vakt-retest/ /app/skills/vakt-retest/
+VOLUME ["/app/data", "/app/keys"]
+# 8787 the console (keep it off the internet), 8790 the engine API.
+EXPOSE 8787 8790
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]
