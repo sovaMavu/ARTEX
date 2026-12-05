@@ -159,6 +159,52 @@ func (e *ScopeExporter) Sync(taskID int64) error {
 	return writeScopeFile(path, payload)
 }
 
+// SyncSite writes (or keeps) the signed scope file site-<siteID>.json that the
+// vakt engine's probes run under: a task file's schema and signature, with
+// site_id in place of task_id and engagement "site-<siteID>".
+func (e *ScopeExporter) SyncSite(siteID string, companyID *int64, domains, cidrs []string) error {
+	if e == nil {
+		return errors.New("ARTEX_SCOPE_KEY is not set")
+	}
+	if siteID == "" || strings.ContainsAny(siteID, `/\.`) {
+		return fmt.Errorf("bad site id %q", siteID)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now().UTC().Truncate(time.Second)
+	payload, err := e.buildPayload(db.ScopeSnapshot{CompanyID: companyID, Domains: domains, CIDRs: cidrs}, scopeExclusions{}, now, now.Add(e.TTL))
+	if err != nil {
+		return err
+	}
+	// A site scope names its site instead of a task (the web-runner's contract).
+	delete(payload, "task_id")
+	payload["site_id"] = siteID
+	payload["engagement"] = "site-" + siteID
+	path := filepath.Join(e.Dir, "site-"+siteID+".json")
+	if preserved, err := e.preserveExisting(path, payload, now); err != nil || preserved {
+		return err
+	}
+	signature, err := signScopePayload(payload, e.Key)
+	if err != nil {
+		return err
+	}
+	payload["signature"] = signature
+	return writeScopeFile(path, payload)
+}
+
+// RemoveSite deletes the site's scope file, so the runner refuses every call
+// for the site from then on.
+func (e *ScopeExporter) RemoveSite(siteID string) error {
+	if e == nil || siteID == "" || strings.ContainsAny(siteID, `/\.`) {
+		return nil
+	}
+	err := os.Remove(filepath.Join(e.Dir, "site-"+siteID+".json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 // ReconcileActive rewrites changed scope files for every non-archived,
 // non-deleted task. Per-task failures are returned joined so the caller can log
 // them without stopping the sweep.

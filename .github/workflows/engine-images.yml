@@ -1,0 +1,65 @@
+name: engine-images
+
+# The images the two engines run (docs/engine-deploy.md): artex-vakt and artex-web-runner for engine-vakt,
+# artex-sec for engine-sec. Built on main when the engine changes, or by hand; tagged `main` and the commit sha.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "db/**"
+      - "skills/**"
+      - "web/**"
+      - "runner/**"
+      - "Dockerfile"
+      - "Dockerfile.vakt"
+      - ".github/workflows/engine-images.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: engine-images
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: artex-vakt
+            context: .
+            file: Dockerfile.vakt
+          - name: artex-web-runner
+            context: runner
+            file: runner/Dockerfile.web
+          - name: artex-sec
+            context: .
+            file: Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: names
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ matrix.name }}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.names.outputs.image }}:main
+            ${{ steps.names.outputs.image }}:${{ github.sha }}
+          build-args: ARTEX_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

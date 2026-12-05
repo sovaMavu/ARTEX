@@ -214,6 +214,19 @@ func (d *DB) GetTaskTemplate(id int64) (*TaskTemplate, error) {
 	return &t, nil
 }
 
+// TaskTemplateByName returns the template whose name matches case-insensitively,
+// or nil.
+func (d *DB) TaskTemplateByName(name string) (*TaskTemplate, error) {
+	t, err := scanTaskTemplate(d.QueryRow(`SELECT `+taskTemplateCols+` FROM task_templates WHERE nkey=$1`, taskTemplateNKey(name)))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // UpdateTaskTemplate replaces the editable fields of one preset.
 func (d *DB) UpdateTaskTemplate(id int64, in TaskTemplateInput) (*TaskTemplate, error) {
 	in, _, err := normalizeTaskTemplateInput(in)

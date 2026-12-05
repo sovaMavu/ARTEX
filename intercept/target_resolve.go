@@ -24,6 +24,13 @@ type Resolver interface {
 // resolver unless one is set.
 func (i *Interceptor) SetResolver(r Resolver) { i.resolve.use(r) }
 
+// LookupTarget resolves host fresh with the gate's resolver: the addresses an
+// approval of host pins, and the resolver's name the pin records.
+func (i *Interceptor) LookupTarget(ctx context.Context, host string) (ips []string, resolver string, at time.Time, err error) {
+	res, err := i.resolve.lookup(ctx, host, true)
+	return res.ips, i.resolve.name(), res.at, err
+}
+
 // SetBaseDialer replaces the dialer that opens the connections PinnedDialer
 // lets through, which is a net.Dialer with the settings of
 // http.DefaultTransport unless one is set. Tests use it to map addresses to

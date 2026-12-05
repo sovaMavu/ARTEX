@@ -411,6 +411,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	if wireFormat == llm.FormatOpenAI && isOpenRouter(baseURL) {
+		qt := client.Transport.(quotaAwareTransport)
+		qt.base = &openRouterTransport{base: qt.base, chatPath: strings.TrimRight(mustURLPath(baseURL), "/") + "/chat/completions"}
+		client.Transport = qt
+	}
 	lc := llm.Config{
 		Format:     wireFormat,
 		BaseURL:    baseURL,

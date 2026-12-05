@@ -33,6 +33,8 @@ var (
 		"The orchestrating agent called the pause_task tool to pause this task. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
 	AbortTaskDeleted = cause("task_deleted", "The task was deleted",
 		"The task is being deleted (DELETE /api/tasks/{id}); the deletion barrier has cancelled the task's running Planner, Worker, and main agent; this run's results will not be used")
+	AbortTaskStopped = cause("task_stopped", "The task was stopped",
+		"The task was stopped (POST /api/tasks/{id}/control, action=stop, or the engine API's stop). The task is failed with the reason stopped and cannot be resumed; running intents are marked stopped and nothing more is sent to the target")
 	AbortPausedOnReload = cause("paused_on_reload", "Restored the paused state on startup",
 		"On startup the backend restored the task pause from the state persisted in the database. This run was cancelled; normally no agent is running during the restore phase")
 	AbortGoalMet = cause("goal_met", "The planner judged the task goals met",

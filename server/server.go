@@ -801,11 +801,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.registerSideRoutes(mux)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth). Registered only
-	// when password login is enabled: with login off they would be dead endpoints
-	// whose frontend pages no longer exist.
+	// Auth routes — exempt from JWT check (handled in requireAuth). Status is always
+	// served: it is how the console learns whether login is on. The rest exist only
+	// when password login is enabled.
+	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	if s.auth.require {
-		mux.HandleFunc("GET /api/auth/status", s.authStatus)
 		mux.HandleFunc("POST /api/auth/init", s.authInit)
 		mux.HandleFunc("POST /api/auth/login", s.authLogin)
 		mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
@@ -1338,7 +1338,8 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
 
-// control pauses/resumes a task's autonomous execution (planner + workers).
+// control pauses/resumes a task's autonomous execution (planner + workers), or
+// stops it for good (failed, reason stopped).
 func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -1352,8 +1353,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "stop" {
+		writeErr(w, 400, "action must be pause|resume|stop")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)

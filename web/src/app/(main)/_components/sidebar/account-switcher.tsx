@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { Check } from "lucide-react";
+import { Check, KeyRound, LogOut } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -13,7 +13,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { auth } from "@/lib/auth";
 import { cn, getInitials } from "@/lib/utils";
+
+import { ChangePasswordDialog } from "./change-password-dialog";
 
 export function AccountSwitcher({
   users,
@@ -27,6 +30,12 @@ export function AccountSwitcher({
   }>;
 }) {
   const [activeUser, setActiveUser] = useState(users[0]);
+  const [pwOpen, setPwOpen] = useState(false);
+
+  function handleLogout() {
+    auth.clearToken();
+    window.location.href = "/login";
+  }
 
   if (!activeUser) {
     return null;
@@ -70,11 +79,26 @@ export function AccountSwitcher({
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />
-          <div className="px-1.5 py-1 text-muted-foreground text-xs">
-            Local session — no password. The API is limited to this machine.
-          </div>
+          {/* The layout gate leaves a token only when the server has password login on. */}
+          {auth.getToken() ? (
+            <>
+              <DropdownMenuItem onClick={() => setPwOpen(true)}>
+                <KeyRound />
+                {t("Change password")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={handleLogout} className="text-destructive focus:text-destructive">
+                <LogOut />
+                {t("Sign out")}
+              </DropdownMenuItem>
+            </>
+          ) : (
+            <div className="px-1.5 py-1 text-muted-foreground text-xs">
+              Local session — no password. The API is limited to this machine.
+            </div>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
     </>
   );
 }

@@ -40,6 +40,10 @@ func TestMain(m *testing.M) {
 	// contending on shared tables and the advisory lock below stops
 	// serializing go test ./... across packages.
 	db.SuffixTestDatabase("server")
+	// The suite drives New() with signed tokens from httptest's 192.0.2.1 peer, so
+	// it needs password login: in the open default New() creates no JWT key and that
+	// peer is outside the no-auth circle. auth_mode_test.go covers the open mode.
+	os.Setenv("ARTEX_REQUIRE_AUTH", "1")
 	// Fixed test key via env: NewManager's InitSecrets then writes no key file.
 	// Not in the sealed-environment helper process (envseal_linux_test.go): it must see
 	// the empty ARTEX_SECRET_KEY the parent test set.

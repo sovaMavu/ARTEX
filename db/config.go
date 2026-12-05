@@ -1029,6 +1029,27 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	return m.ID, err
 }
 
+// SeedHTTPMCP inserts an enabled http MCP server with the given request headers
+// unless a server of that name exists: an operator's edits are never
+// overwritten. It reports whether the row was inserted.
+func (d *DB) SeedHTTPMCP(name, url string, headers map[string]string) (bool, error) {
+	raw, err := json.Marshal(headers)
+	if err != nil {
+		return false, err
+	}
+	env, err := sealSecret(colMCPEnv, string(raw))
+	if err != nil {
+		return false, err
+	}
+	res, err := d.Exec(`INSERT INTO mcp_servers(name, transport, args, env, url, enabled, timeout_seconds)
+VALUES ($1, 'http', '[]', $2, $3, true, 120) ON CONFLICT (name) DO NOTHING`, name, env, url)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 func (d *DB) DeleteMCP(id int64) error {
 	tx, err := d.Begin()
 	if err != nil {

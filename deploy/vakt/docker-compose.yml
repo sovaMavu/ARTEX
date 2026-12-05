@@ -1,0 +1,141 @@
+# engine-vakt: ARTEX without the offensive toolchain, with the vakt scheduler, the web-runner and Caddy in front.
+# On the VPS: copy deploy/ to /opt/engine, fill /opt/engine/vakt/.env from .env.example, then
+#   docker compose -f vakt/docker-compose.yml --env-file vakt/.env up -d
+# See docs/engine-deploy.md.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: artex
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  artex:
+    image: ghcr.io/sovamavu/artex-vakt:${ENGINE_IMAGE_TAG:-main}
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARTEX_PG_HOST: postgres
+      ARTEX_PG_PORT: "5432"
+      ARTEX_PG_USER: artex
+      ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD}
+      ARTEX_PG_DBNAME: artex
+      ARTEX_PG_SSLMODE: disable
+      ARTEX_JWT_KEY_DIR: /app/keys
+      ARTEX_REQUIRE_AUTH: "1"
+      ARTEX_NOISE_PROFILE: quiet
+      ARTEX_UPDATE_CHECK: "0"
+      ARTEX_TARGET_USER_AGENT: ${ENGINE_USER_AGENT:-WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)}
+      ARTEX_ENGINE_USER_AGENT: ${ENGINE_USER_AGENT:-WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)}
+      # The engine API, behind Caddy.
+      ARTEX_ENGINE_ADDR: 0.0.0.0:8790
+      ARTEX_ENGINE_BUILD: vakt
+      ARTEX_ENGINE_SECRET: ${ENGINE_SECRET:?set ENGINE_SECRET}
+      ARTEX_ENGINE_SECRET_NEXT: ${ENGINE_SECRET_NEXT:-}
+      ARTEX_WEB_RUNNER_URL: http://web-runner:8899
+      ARTEX_WEB_RUNNER_TOKEN: ${RUNNER_TOKEN:?set RUNNER_TOKEN}
+      ARTEX_SCOPE_DIR: /app/data/scopes
+      ARTEX_SCOPE_KEY: ${SCOPE_KEY:?set SCOPE_KEY}
+      # The model, through OpenRouter's OpenAI-compatible API.
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_BASE_URL: https://openrouter.ai/api/v1
+      ARTEX_LLM_MODEL: ${LLM_MODEL:-z-ai/glm-5.3}
+      OPENAI_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY}
+      ARTEX_ENGINE_PRICE_IN_PER_MTOK: ${PRICE_IN_PER_MTOK:-1.4}
+      ARTEX_ENGINE_PRICE_OUT_PER_MTOK: ${PRICE_OUT_PER_MTOK:-4.4}
+      # Budgets: one task, one site per month, the whole engine per month.
+      ARTEX_TASK_BUDGET_TOKENS: ${TASK_BUDGET_TOKENS:-200000}
+      ARTEX_TASK_BUDGET_TURNS: ${TASK_BUDGET_TURNS:-40}
+      ARTEX_VAKT_SITE_MONTHLY_TOKENS: ${SITE_MONTHLY_TOKENS:-1000000}
+      ARTEX_ENGINE_MONTHLY_TOKENS: ${ENGINE_MONTHLY_TOKENS:-20000000}
+    ports:
+      # The console, for staff through an SSH tunnel only.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - artexdata:/app/data
+      - artexkeys:/app/keys
+      - scopes:/app/data/scopes
+    networks:
+      - default
+      - control
+    restart: unless-stopped
+
+  # Off the database network: it reaches artex over `control` and customer sites over `egress`.
+  web-runner:
+    image: ghcr.io/sovamavu/artex-web-runner:${ENGINE_IMAGE_TAG:-main}
+    environment:
+      RUNNER_TOOLSET: web
+      RUNNER_TOKEN: ${RUNNER_TOKEN}
+      RUNNER_SCOPE_KEY: ${SCOPE_KEY}
+      SCOPE_DIR: /scopes
+      ARTIFACT_ROOT: /artifacts
+      RUNNER_USER_AGENT: ${ENGINE_USER_AGENT:-WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)}
+      HOME: /tmp
+    volumes:
+      - scopes:/scopes:ro
+      - runnerdata:/artifacts
+    networks:
+      - control
+      - egress
+    # artex writes the signed scope files root:root 0640; the runner (uid 10001) reads them through the group.
+    group_add: ["0"]
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+      - /run:size=64m
+    # Chromium needs shared memory beyond Docker's 64 MB default.
+    shm_size: 1g
+    # A runner whose /healthz does not answer is not merely slow: it writes every thread's stack to the log and stops,
+    # and the restart policy brings it back.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -m 5 http://127.0.0.1:8899/healthz >/dev/null || { kill -USR1 1; sleep 2; kill 1; exit 1; }"]
+      interval: 30s
+      timeout: 15s
+      start_period: 20s
+      retries: 1
+    pids_limit: 512
+    mem_limit: 2g
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ENGINE_HOST: ${ENGINE_HOST:?set ENGINE_HOST}
+    volumes:
+      - ../Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on:
+      - artex
+    restart: unless-stopped
+
+networks:
+  default:
+  control:
+    internal: true
+  egress:
+
+volumes:
+  pgdata:
+  artexdata:
+  artexkeys:
+  scopes:
+  runnerdata:
+  caddydata:

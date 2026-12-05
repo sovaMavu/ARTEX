@@ -1,0 +1,80 @@
+# engine-sec: ARTEX as it is today, with the engine API for Sikkerhetssjekk orders and Caddy in front. Its own VPS,
+# database, secrets and egress address; stopped between orders. See docs/engine-deploy.md.
+#   docker compose -f sec/docker-compose.yml --env-file sec/.env up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: artex
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  artex:
+    image: ghcr.io/sovamavu/artex-sec:${ENGINE_IMAGE_TAG:-main}
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARTEX_PG_HOST: postgres
+      ARTEX_PG_PORT: "5432"
+      ARTEX_PG_USER: artex
+      ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD}
+      ARTEX_PG_DBNAME: artex
+      ARTEX_PG_SSLMODE: disable
+      ARTEX_JWT_KEY_DIR: /app/keys
+      ARTEX_REQUIRE_AUTH: "1"
+      ARTEX_NOISE_PROFILE: quiet
+      ARTEX_UPDATE_CHECK: "0"
+      ARTEX_TARGET_USER_AGENT: ${ENGINE_USER_AGENT:-WebtogetSikkerhetssjekk/1.0 (+https://webtoget.no/vakt#sikkerhetssjekk)}
+      ARTEX_ENGINE_ADDR: 0.0.0.0:8790
+      ARTEX_ENGINE_BUILD: sec
+      ARTEX_ENGINE_SECRET: ${ENGINE_SECRET:?set ENGINE_SECRET}
+      ARTEX_ENGINE_SECRET_NEXT: ${ENGINE_SECRET_NEXT:-}
+      # The standard profile stays off until its out-of-scope proof holds (spec V5, point 4).
+      ARTEX_SEC_STANDARD_ENABLED: ${SEC_STANDARD_ENABLED:-0}
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_BASE_URL: https://openrouter.ai/api/v1
+      ARTEX_LLM_MODEL: ${LLM_MODEL:-z-ai/glm-5.3}
+      OPENAI_API_KEY: ${OPENROUTER_API_KEY:?set OPENROUTER_API_KEY}
+      ARTEX_ENGINE_PRICE_IN_PER_MTOK: ${PRICE_IN_PER_MTOK:-1.4}
+      ARTEX_ENGINE_PRICE_OUT_PER_MTOK: ${PRICE_OUT_PER_MTOK:-4.4}
+      ARTEX_TASK_BUDGET_TOKENS: ${TASK_BUDGET_TOKENS:-3000000}
+      ARTEX_TASK_BUDGET_TURNS: ${TASK_BUDGET_TURNS:-400}
+      ARTEX_ENGINE_MONTHLY_TOKENS: ${ENGINE_MONTHLY_TOKENS:-30000000}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - artexdata:/app/data
+      - artexkeys:/app/keys
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ENGINE_HOST: ${ENGINE_HOST:?set ENGINE_HOST}
+    volumes:
+      - ../Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on:
+      - artex
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  artexdata:
+  artexkeys:
+  caddydata:

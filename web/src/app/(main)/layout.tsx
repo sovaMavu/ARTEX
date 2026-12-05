@@ -1,10 +1,12 @@
 "use client";
 
-import type * as React from "react";
 import type { ReactNode } from "react";
+import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
+import { auth } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
@@ -28,8 +30,30 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // No auth gate: password login is off by default and the Go backend gates the API
-  // by peer address instead (server/auth_mode.go). The console renders immediately.
+  // Client-side auth gate — replaces the Next proxy/middleware that static export
+  // disables. The server says whether password login is on (ARTEX_REQUIRE_AUTH=1):
+  // then no token → bounce to /login, rendering nothing until confirmed so no
+  // protected UI (or its API calls) flashes for a logged-out visitor. With login off
+  // the backend gates the API by peer address instead (server/auth_mode.go).
+  const [authed, setAuthed] = React.useState(false);
+  React.useEffect(() => {
+    api.authStatus().then(
+      ({ required }) => {
+        if (required && !auth.getToken()) {
+          // Clear the cookie too: the server also accepts it as the session.
+          auth.clearToken();
+          window.location.href = "/login";
+          return;
+        }
+        // A token left from a login session would offer Sign out on a console without login.
+        if (!required) auth.clearToken();
+        setAuthed(true);
+      },
+      // Status unknown (backend down): render; with login on, the first 401 goes to /login.
+      () => setAuthed(true),
+    );
+  }, []);
+
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
   const variant = readPref<SidebarVariant>(
     "sidebar_variant",
@@ -41,6 +65,8 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     SIDEBAR_COLLAPSIBLE_VALUES,
     PREFERENCE_DEFAULTS.sidebar_collapsible,
   );
+
+  if (!authed) return null;
 
   return (
     <SidebarProvider

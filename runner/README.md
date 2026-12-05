@@ -175,6 +175,35 @@ Optional operator exclusions live beside the signed file in
 `SCOPE_DIR/<task_id>.exclude.json`. The ARTEX exporter merges them into the
 signed scope; the runner never reads this file directly.
 
+## Web tool set (`RUNNER_TOOLSET=web`)
+
+The same package, started with `RUNNER_TOOLSET=web`, is the vakt engine's
+web-runner: it looks at customer websites from outside, like a visitor. Image:
+`docker build -f runner/Dockerfile.web -t artex-web-runner runner/` (Python,
+Playwright Chromium, no Kali tools). Tools, on MCP at `/mcp` and for the
+engine's probes at `POST /tools/{tool}` (same bearer token, body = tool input,
+answer = `{"schema":"artex.webrunner.v1","ok","tool","scope","result","error"}`):
+`http_get`, `tls_info`, `dns_lookup`, `rdap_domain`, `page_snapshot`,
+`crawl_links`, `form_submit`, `software_versions`. Screenshots exist only on
+the HTTP route. Contract and module: `runner/tools/web.py`.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `RUNNER_TOOLSET` | `net` | `web` selects the web tools and adds `POST /tools/{tool}`. |
+| `RUNNER_USER_AGENT` | `WebtogetVakt/1.0 (+https://webtoget.no/vakt#robot)` | Crawler mode always sends Googlebot's agent plus `WebtogetVakt/1.0`. |
+
+Every tool takes `scope`: a decimal ARTEX task id (`<id>.json`) or
+`site-<uuid>` (`site-<uuid>.json`, lower-case UUID, written by the vakt
+engine). A site file is the scope file above with `"site_id": "<uuid>"` in
+place of `task_id`, signed the same way; its `policy` object is still required.
+Hosts must be in `domains`; resolved addresses must be public unless the
+scope's `ips`/`cidrs` list them (task and site scopes alike; loopback,
+link-local, multicast, `0.0.0.0/8` and, for site scopes, the runner's own
+address and gateway are refused anyway); the browser goes through an in-process proxy that checks and
+pins every connection, redirect hops included. Manners: one request a second
+per host, two sites at a time, robots.txt for `crawl_links`, and every
+outgoing request in `ARTIFACT_ROOT/requests/<UTC date>.jsonl`, kept 30 days.
+
 ## Jobs and artifacts
 
 Tools with `wait_s > 0` run synchronously up to that budget and return the
