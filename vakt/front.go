@@ -111,7 +111,9 @@ func lockedShop(finalURL, startURL string) bool {
 // lookAtFront says why the answer is not the site's own front page, or "". The
 // first good look stores what the page is recognised by. A page is wrong only
 // when its word is gone and something else is wrong as well, so a new slogan
-// alone raises nothing. p gets the word, and the title of a wrong page.
+// alone raises nothing. A locked shop is wrong whatever it says: the password
+// page usually shows the shop's name. p gets the word, and the title of a wrong
+// page.
 func (s *Service) lookAtFront(st *site, r httpGetResult, p map[string]any) (string, error) {
 	if ct := r.Headers["content-type"]; r.StoppedOutOfScope || (ct != "" && !strings.Contains(ct, "html")) {
 		return "", nil
@@ -142,7 +144,7 @@ func (s *Service) lookAtFront(st *site, r httpGetResult, p map[string]any) (stri
 		return "", err
 	}
 	p["word"] = st.Front.Word
-	if page.has(st.Front.Word) {
+	if reason != "shop_locked" && page.has(st.Front.Word) {
 		return "", nil
 	}
 	if reason == "" && !r.BodyTruncated && st.Front.TextLen >= minFrontText && size*shortFront < st.Front.TextLen {

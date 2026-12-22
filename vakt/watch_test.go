@@ -213,6 +213,28 @@ func TestWrongPageNeedsTheWordGoneAndAReasonTwice(t *testing.T) {
 	}
 }
 
+// Shopify's password page usually shows the shop's name, so the word is no proof
+// that the shop is open.
+func TestLockedShopIsAWrongPageThatShowsItsName(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := "11111111-1111-4111-8111-111111111199"
+	h.put(t, id, "eksempel.no", "on")
+	h.run.gets[page] = htmlPage("Garnbutikken", "Garn og pinner")
+	h.look(t, id, 0)
+	locked := htmlPage("Garnbutikken", "Skriv inn passordet")
+	locked["finalUrl"] = strings.TrimRight(page, "/") + "/password"
+	h.run.gets[page] = locked
+	h.look(t, id, 5*time.Minute)
+	h.look(t, id, time.Minute)
+	down := h.events(t, "site.suspect_down")
+	if len(down) != 1 {
+		t.Fatalf("suspect_down = %d, want 1", len(down))
+	}
+	if d := data(t, down[0]); d["cause"] != "wrong_page" || d["reason"] != "shop_locked" {
+		t.Fatalf("suspect_down = %v", d)
+	}
+}
+
 func TestFrontPageRules(t *testing.T) {
 	p := readFront(`<title>Hansen &amp; Sønn</title><style>.a{}</style><noscript>Slå på JavaScript</noscript><h1>Velkommen <b>inn</b></h1><svg><title>Logo</title></svg><p>Rør</p><!-- skjult -->`)
 	if want := (frontPage{Title: "Hansen & Sønn", Heading: "Velkommen inn", Text: "Velkommen inn Rør"}); p != want {

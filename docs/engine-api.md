@@ -261,8 +261,9 @@ finding's evidence or summary, or the first authorised host when there is none.
 - `wrong_page` means that the word is gone from the text and title of the start page, and one more thing is wrong. The
   `reason` is `short_text` (under a tenth of the text of the first look, which must have had at least 200 characters),
   `error_title` (the title or main heading speaks of a database error, a suspended account, a parked domain, a directory
-  listing, or a site that opens soon) or `shop_locked` (the request ended on Shopify's `/password`). A new slogan alone
-  is none of these. A first look at such a page teaches the engine nothing; it waits for a good one.
+  listing, or a site that opens soon) or `shop_locked` (the request ended on Shopify's `/password`, which
+  counts even when the word is there, since that page usually shows the shop's name). A new slogan alone is none of
+  these. A first look at such a page teaches the engine nothing; it waits for a good one.
 
 `content_changed` is never shown to a customer by itself: it opens a `vakt-triage` task, whose verdict comes as
 `finding.opened`. A finding's verdict is `injected` or `owner_change` only when every quote it rests on is found in
