@@ -89,6 +89,9 @@ def test_quotables_are_exact_source_substrings():
     assert "<script>window.dataLayer = window.dataLayer || [];</script>" in quotes
     assert '<iframe src="https://maps.example.com/embed?q=1" width="300">' in quotes
     assert '<a href="https://casino.example.com/">best online casino</a>' in quotes
+    # A verdict on a page that was replaced has to quote its new title.
+    replaced = page_facts("<title>Hacked by\n X</title><p>hei</p>", URL)["quotables"]
+    assert [" ".join(q.split()) for q in replaced] == ["<title>Hacked by X</title>"]
 
 
 def test_simhash_is_stable_and_near_for_small_changes():

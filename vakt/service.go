@@ -10,9 +10,11 @@ import (
 	"log"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -24,6 +26,7 @@ var (
 	ErrOutOfScope  = errors.New("out_of_scope")
 	ErrNotOpen     = errors.New("finding_not_open")
 	ErrRetestLimit = errors.New("retest_limit")
+	ErrRunLimit    = errors.New("run_limit")
 	ErrSiteOff     = errors.New("site_off")
 )
 
@@ -46,19 +49,25 @@ type Service struct {
 	mu      sync.Mutex
 	queue   []*job
 	pending map[string]bool                        // job keys queued or running
-	busy    map[string]bool                        // site hosts with a running job
+	busy    map[string]bool                        // lanes with a running job (job.lane)
 	running map[string]map[*job]context.CancelFunc // site id → its running jobs
 	wake    chan struct{}
 
 	degraded  bool
+	outage    time.Time // the last minute many sites were down and the engine's network was not
 	evaluated time.Time // the last minute the up guard evaluated
+
+	news      chan struct{}   // an event the platform should read now
+	lastRead  time.Time       // when the platform last read the feed, or the start; under mu
+	told      map[string]bool // the down sites staff know of in this silence, nil before the e-mail; under mu
+	resendURL string
 }
 
 // New builds the service. Run starts its loops.
 func New(pg *db.DB, tasks Tasks, cfg Config) *Service {
 	s := &Service{db: pg, tasks: tasks, cfg: cfg, run: newRunner(cfg.RunnerURL, cfg.RunnerToken), now: time.Now,
 		pending: map[string]bool{}, busy: map[string]bool{}, running: map[string]map[*job]context.CancelFunc{},
-		wake: make(chan struct{}, 1)}
+		wake: make(chan struct{}, 1), news: make(chan struct{}, 1), lastRead: time.Now(), resendURL: resendURL}
 	s.evaluated = s.now().UTC().Truncate(time.Minute).Add(-time.Minute)
 	var last string
 	_ = pg.QueryRow(`SELECT type FROM engine_feed WHERE type IN ('engine.degraded','engine.recovered') ORDER BY id DESC LIMIT 1`).Scan(&last)
@@ -81,6 +90,8 @@ type SiteConfig struct {
 	WatchedPages []string  `json:"watchedPages"`
 	Forms        []FormRef `json:"forms"`
 	Checks       Checks    `json:"checks"`
+	// FrontWords are candidates for the word that must be on the front page, best first.
+	FrontWords []string `json:"frontWords,omitempty"`
 }
 
 // Checks are the checks the owner can turn off.
@@ -122,6 +133,8 @@ type site struct {
 	CompanyID                        *int64
 	Rebaseline                       bool
 	OnSince                          time.Time
+	Front                            *front    // nil until the first good look
+	DNS                              *dnsFacts // nil until the first look
 }
 
 // hosts is the site's scope: the host and its www form (an IP host alone).
@@ -134,19 +147,27 @@ func (s *site) hosts() []string {
 
 func (s *site) ids() db.EngineIDs { return db.EngineIDs{SiteID: s.ID, OrgID: s.OrgID} }
 
-const siteCols = `site_id::text, org_id::text, host, start_url, state, config, config_hash, scope_version, pages, company_id, rebaseline, COALESCE(on_since, created_at)`
+const siteCols = `site_id::text, org_id::text, host, start_url, state, config, config_hash, scope_version, pages, company_id, rebaseline, COALESCE(on_since, created_at), front, dns`
 
 func scanSite(row interface{ Scan(...any) error }) (*site, error) {
 	var st site
-	var cfg, pages []byte
+	var cfg, pages, front, dns []byte
 	if err := row.Scan(&st.ID, &st.OrgID, &st.Host, &st.StartURL, &st.State, &cfg, &st.ConfigHash, &st.ScopeVersion,
-		&pages, &st.CompanyID, &st.Rebaseline, &st.OnSince); err != nil {
+		&pages, &st.CompanyID, &st.Rebaseline, &st.OnSince, &front, &dns); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(cfg, &st.Config); err != nil {
-		return nil, err
+	for _, col := range []struct {
+		raw  []byte
+		into any
+	}{{cfg, &st.Config}, {pages, &st.Pages}, {front, &st.Front}, {dns, &st.DNS}} {
+		if len(col.raw) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(col.raw, col.into); err != nil {
+			return nil, err
+		}
 	}
-	return &st, json.Unmarshal(pages, &st.Pages)
+	return &st, nil
 }
 
 func (s *Service) loadSite(id string) (*site, error) {
@@ -202,8 +223,13 @@ func inScope(raw, host string) error {
 
 func (s *Service) validate(in *SiteInput) error {
 	if !s.validHost(in.Host) || (in.State != "on" && in.State != "off") || in.ScopeVersion < 1 ||
-		len(in.Config.WatchedPages) > 6 || len(in.Config.Forms) > 3 {
+		len(in.Config.WatchedPages) > 6 || len(in.Config.Forms) > 3 || len(in.Config.FrontWords) > 5 {
 		return ErrInvalid
+	}
+	for _, w := range in.Config.FrontWords {
+		if n := utf8.RuneCountInString(strings.TrimSpace(w)); n < 2 || n > 80 {
+			return ErrInvalid
+		}
 	}
 	urls := append([]string{in.StartURL}, in.Config.WatchedPages...)
 	for _, f := range in.Config.Forms {
@@ -247,12 +273,12 @@ func (s *Service) PutSite(ctx context.Context, siteID string, in SiteInput) (Put
 		return PutResult{}, err
 	}
 	defer tx.Rollback()
-	var curOrg, curHost, curState string
-	var curPages []byte
+	var curOrg, curHost, curState, curStart string
+	var curPages, curWords []byte
 	var rebaseline bool
 	var onSince sql.NullTime
-	err = tx.QueryRow(`SELECT org_id::text, host, state, pages, rebaseline, on_since FROM vakt_sites WHERE site_id=$1 FOR UPDATE`, siteID).
-		Scan(&curOrg, &curHost, &curState, &curPages, &rebaseline, &onSince)
+	err = tx.QueryRow(`SELECT org_id::text, host, state, start_url, pages, config->'frontWords', rebaseline, on_since FROM vakt_sites WHERE site_id=$1 FOR UPDATE`, siteID).
+		Scan(&curOrg, &curHost, &curState, &curStart, &curPages, &curWords, &rebaseline, &onSince)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return PutResult{}, err
@@ -263,7 +289,8 @@ func (s *Service) PutSite(ctx context.Context, siteID string, in SiteInput) (Put
 		rebaseline = true
 	case curOrg != in.OrgID || curHost != in.Host:
 		// Another owner or another host is another site: nothing of the old one carries over.
-		for _, q := range []string{`DELETE FROM vakt_incidents WHERE site_id=$1`, `DELETE FROM vakt_results WHERE site_id=$1`, `DELETE FROM vakt_baselines WHERE site_id=$1`} {
+		for _, q := range []string{`DELETE FROM vakt_incidents WHERE site_id=$1`, `DELETE FROM vakt_results WHERE site_id=$1`,
+			`DELETE FROM vakt_baselines WHERE site_id=$1`, `DELETE FROM vakt_runs WHERE site_id=$1`} {
 			if _, err := tx.Exec(q, siteID); err != nil {
 				return PutResult{}, err
 			}
@@ -294,6 +321,17 @@ ON CONFLICT (site_id) DO UPDATE SET org_id=EXCLUDED.org_id, host=EXCLUDED.host, 
   config=EXCLUDED.config, config_hash=EXCLUDED.config_hash, scope_version=EXCLUDED.scope_version, pages=EXCLUDED.pages,
   rebaseline=EXCLUDED.rebaseline, on_since=EXCLUDED.on_since, updated_at=now(), deleted_at=NULL`,
 		siteID, in.OrgID, in.Host, in.StartURL, in.State, cfgRaw, hash, in.ScopeVersion, pagesRaw, rebaseline, onSince); err != nil {
+		return PutResult{}, err
+	}
+	// What the front page and the domain looked like goes with the baseline; new words or another start page pick again.
+	var words []string
+	if len(curWords) > 0 {
+		if err := json.Unmarshal(curWords, &words); err != nil {
+			return PutResult{}, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE vakt_sites SET front = CASE WHEN $2 OR $3 THEN NULL ELSE front END, dns = CASE WHEN $2 THEN NULL ELSE dns END
+WHERE site_id=$1`, siteID, rebaseline, curStart != in.StartURL || !slices.Equal(words, in.Config.FrontWords)); err != nil {
 		return PutResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -458,13 +496,10 @@ func (s *Service) Run(ctx context.Context) {
 		log.Printf("[vakt] seed: %v", err)
 	}
 	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.work(ctx)
-		}()
+	for i := range upWorkers + workers {
+		wg.Go(func() { s.work(ctx, i < upWorkers) })
 	}
+	wg.Go(func() { s.pokeLoop(ctx) })
 	loop := func(every time.Duration, f func(context.Context)) {
 		wg.Add(1)
 		go func() {
@@ -483,6 +518,9 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	loop(10*time.Second, s.tick)
 	loop(30*time.Second, s.pollTasks)
+	loop(5*time.Minute, s.sendDays)
+	loop(time.Minute, s.heartbeat)
+	loop(time.Minute, s.watchReader)
 	loop(time.Hour, s.purge)
 	wg.Wait()
 }

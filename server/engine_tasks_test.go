@@ -113,6 +113,14 @@ func TestSyncSiteWritesASignedScope(t *testing.T) {
 		len(p["domains"].([]any)) != 2 || p["cidrs"].([]any)[0] != "172.30.0.0/16" {
 		t.Fatalf("scope = %s", raw)
 	}
+	// The engine's reference addresses belong to no company.
+	const reference = "00000000-0000-0000-0000-000000000000"
+	if err := e.SyncSite(reference, nil, []string{"one.one.one.one"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.Dir, "site-"+reference+".json")); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.SyncSite("../x", nil, nil, nil); err == nil {
 		t.Fatal("a site id with a path was accepted")
 	}

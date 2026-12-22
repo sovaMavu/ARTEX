@@ -13,6 +13,8 @@ func (s *Server) vaktRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /engine/v1/sites/{siteId}", s.putSite)
 	mux.HandleFunc("DELETE /engine/v1/sites/{siteId}", s.deleteSite)
 	mux.HandleFunc("POST /engine/v1/sites/list", s.listSites)
+	mux.HandleFunc("POST /engine/v1/sites/{siteId}/checks/{check}/run", s.runCheck)
+	mux.HandleFunc("POST /engine/v1/sites/{siteId}/requests", s.requests)
 	mux.HandleFunc("POST /engine/v1/sites/{siteId}/findings/{findingId}/answer", s.answer)
 	mux.HandleFunc("POST /engine/v1/sites/{siteId}/findings/{findingId}/retest", s.retest)
 }
@@ -26,6 +28,7 @@ func (s *Server) vaktErr(w http.ResponseWriter, where string, err error) {
 		{vakt.ErrNotFound, http.StatusNotFound}, {vakt.ErrInvalid, http.StatusBadRequest},
 		{vakt.ErrOutOfScope, http.StatusBadRequest}, {vakt.ErrNotOpen, http.StatusConflict},
 		{vakt.ErrSiteOff, http.StatusConflict}, {vakt.ErrRetestLimit, http.StatusTooManyRequests},
+		{vakt.ErrRunLimit, http.StatusTooManyRequests},
 	} {
 		if errors.Is(err, e.err) {
 			writeErr(w, e.status, e.err.Error())
@@ -79,6 +82,42 @@ func (s *Server) listSites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sites": sites})
+}
+
+func (s *Server) runCheck(w http.ResponseWriter, r *http.Request) {
+	id, ok := uuidParam(w, r, "siteId")
+	if !ok || !decode(w, r, &struct{}{}) {
+		return
+	}
+	check := r.PathValue("check")
+	if err := s.vakt.RunCheck(r.Context(), id, check); err != nil {
+		s.vaktErr(w, "run check", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"siteId": id, "check": check, "run": "queued"})
+}
+
+func (s *Server) requests(w http.ResponseWriter, r *http.Request) {
+	id, ok := uuidParam(w, r, "siteId")
+	if !ok {
+		return
+	}
+	var req struct {
+		Limit int `json:"limit"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Limit < 1 || req.Limit > 200 {
+		writeErr(w, http.StatusBadRequest, "invalid_body")
+		return
+	}
+	sent, err := s.vakt.Requests(r.Context(), id, req.Limit)
+	if err != nil {
+		s.vaktErr(w, "requests", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": sent})
 }
 
 func (s *Server) answer(w http.ResponseWriter, r *http.Request) {

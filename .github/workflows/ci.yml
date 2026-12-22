@@ -71,7 +71,7 @@ jobs:
         run: >-
           go test -race -p 1 ./agent ./archivestore ./cmd/artex ./config ./db ./evidence ./guard
           ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server ./sidequestion
-          ./traffic ./traffic/rewrite
+          ./traffic ./traffic/rewrite ./vakt ./engineapi
 
   # The go job above tests the version go.mod pins. A newer Go can break the
   # suite without any change to this repository: Go 1.27's compress/flate

@@ -60,6 +60,14 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${TASK_BUDGET_TURNS:-40}
       ARTEX_VAKT_SITE_MONTHLY_TOKENS: ${SITE_MONTHLY_TOKENS:-1000000}
       ARTEX_ENGINE_MONTHLY_TOKENS: ${ENGINE_MONTHLY_TOKENS:-20000000}
+      # Calls the engine makes on its own (docs/engine-api.md §10). Empty: off.
+      ARTEX_ENGINE_POKE_URL: ${POKE_URL:-}
+      ARTEX_ENGINE_HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+      ARTEX_ENGINE_RESEND_API_KEY: ${ALERT_RESEND_API_KEY:-}
+      ARTEX_ENGINE_ALERT_TO: ${ALERT_TO:-}
+      ARTEX_ENGINE_ALERT_FROM: ${ALERT_FROM:-}
+      # Asked when many sites fail at once. Empty: the two built-in addresses.
+      ARTEX_VAKT_REFERENCE_URLS: ${REFERENCE_URLS:-}
     ports:
       # The console, for staff through an SSH tunnel only.
       - "127.0.0.1:8787:8787"

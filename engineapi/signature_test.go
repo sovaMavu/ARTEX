@@ -1,12 +1,8 @@
 package engineapi
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -43,14 +39,6 @@ func verifierAt(now time.Time, secrets ...string) *verifier {
 	v := newVerifier(keys)
 	v.now = func() time.Time { return now }
 	return v
-}
-
-func sign(secret, method, path, body string, at time.Time) string {
-	sum := sha256.Sum256([]byte(body))
-	t := strconv.FormatInt(at.Unix(), 10)
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(t + "\n" + method + "\n" + path + "\n" + hex.EncodeToString(sum[:])))
-	return "t=" + t + ",v1=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // The platform's signer made the vector: every case verifies at its now, and

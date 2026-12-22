@@ -149,6 +149,7 @@ Decide what the change is:
 - content_injected: it looks like someone other than the owner put it there: hidden links to unrelated sites, a script or iframe from a host the site has no reason to load, spam words, or content shown only to search crawlers.
 - content_owner_change: it looks like the owner's own work: a tag from a known analytics, chat, cookie or payment vendor, a new page or section, a theme or plugin update.
 - content_unclear: the page does not say enough either way.
+An item "replaced:<title>" means that both the title and nearly all of the text are new: judge whether the whole page still belongs to the business behind {{.Host}}. A message from an attacker, or another business's or a casino's page, is content_injected; a new design or a rewritten page is content_owner_change.
 
 How to work:
 1. Load the vakt-triage skill. Read the page with the web_runner tool page_snapshot, once with "as": "browser" and once with "as": "crawler". Pass "scope": "{{.Scope}}" on every web_runner call. Read only {{.Host}} and www.{{.Host}}, and only the pages you need.

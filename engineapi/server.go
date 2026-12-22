@@ -72,6 +72,9 @@ func Start(ctx context.Context, pg *db.DB, tasks Tasks, version string) (*Server
 		if err != nil {
 			return nil, err
 		}
+		cfg.Sign = func(method, path string) string {
+			return sign(os.Getenv("ARTEX_ENGINE_SECRET"), method, path, "", time.Now())
+		}
 		s.vakt = vakt.New(pg, tasks, cfg)
 		// D5 in code: on this engine no agent reaches a website but through the web-runner.
 		guard.RestrictTools(vakt.AllowTool)
@@ -251,7 +254,17 @@ func (s *Server) changes(w http.ResponseWriter, r *http.Request) {
 	if len(events) > 0 {
 		next = &events[len(events)-1].ID
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events, "cursor": next, "more": more})
+	out := map[string]any{"events": events, "cursor": next, "more": more}
+	if s.vakt != nil {
+		s.vakt.FeedRead()
+		if !more {
+			if out["sites"], err = s.vakt.Looks(r.Context()); err != nil {
+				s.internal(w, "changes", err)
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
