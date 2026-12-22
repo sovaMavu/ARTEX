@@ -201,7 +201,7 @@ scope's `ips`/`cidrs` list them (task and site scopes alike; loopback,
 link-local, multicast, `0.0.0.0/8` and, for site scopes, the runner's own
 address and gateway are refused anyway); the browser goes through an in-process proxy that checks and
 pins every connection, redirect hops included. Manners: one request a second
-per host, two sites at a time, robots.txt for `crawl_links`, and every
+per host, six sites and two browsers at a time, robots.txt for `crawl_links`, and every
 outgoing request in `ARTIFACT_ROOT/requests/<UTC date>.jsonl`, kept 30 days.
 
 ## Jobs and artifacts

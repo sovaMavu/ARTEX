@@ -193,8 +193,8 @@ def test_gate_paces_one_request_a_second_per_host(monkeypatch):
     assert clock.sleeps == [1.0, 1.0]
 
 
-def test_gate_allows_two_sites_at_a_time():
-    gate = web.HostGate()
+def test_gate_holds_back_a_site_too_many():
+    gate = web.HostGate(max_hosts=2)
     entered = threading.Event()
 
     def third() -> None:

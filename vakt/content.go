@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"math/bits"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -72,11 +76,11 @@ type added struct {
 	HiddenLinks []string `json:"hiddenLinks"`
 	SpamWords   []string `json:"spamWords"`
 	Cloaked     []string `json:"cloaked"`
+	// Replaced holds the new title of a page whose title and text are both others.
+	Replaced []string `json:"replaced"`
 }
 
-func (a added) empty() bool {
-	return len(a.ScriptHosts)+len(a.IframeHosts)+len(a.HiddenLinks)+len(a.SpamWords)+len(a.Cloaked) == 0
-}
+func (a added) empty() bool { return len(a.items()) == 0 }
 
 // items flattens the added lists into tagged items, for "is it still there".
 func (a added) items() []string {
@@ -84,7 +88,7 @@ func (a added) items() []string {
 	for _, l := range []struct {
 		tag  string
 		list []string
-	}{{"script:", a.ScriptHosts}, {"iframe:", a.IframeHosts}, {"hidden:", a.HiddenLinks}, {"spam:", a.SpamWords}, {"cloaked:", a.Cloaked}} {
+	}{{"script:", a.ScriptHosts}, {"iframe:", a.IframeHosts}, {"hidden:", a.HiddenLinks}, {"spam:", a.SpamWords}, {"cloaked:", a.Cloaked}, {"replaced:", a.Replaced}} {
 		for _, v := range l.list {
 			out = append(out, l.tag+v)
 		}
@@ -173,9 +177,37 @@ func pageFacts(browser, crawler snapshot) facts {
 	return f
 }
 
+// replacedBits is how many of the 64 bits of two text fingerprints differ when
+// the text is another one; an edited page differs in a few.
+const replacedBits = 20
+
+// replaced is the new title when both the title and the text are others.
+func replaced(base, cur facts) []string {
+	a, errA := strconv.ParseUint(base.TextFingerprint, 16, 64)
+	b, errB := strconv.ParseUint(cur.TextFingerprint, 16, 64)
+	if errA != nil || errB != nil || base.Title == cur.Title || bits.OnesCount64(a^b) < replacedBits {
+		return []string{}
+	}
+	return []string{cur.Title}
+}
+
+// noindex reports whether a robots meta tag keeps the page out of search engines.
+func noindex(metaRobots string) bool {
+	for _, d := range strings.FieldsFunc(strings.ToLower(metaRobots), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if d == "noindex" || d == "none" {
+			return true
+		}
+	}
+	return false
+}
+
+// gone reports whether a page's status says that it is not there.
+func gone(status int) bool { return status == http.StatusNotFound || status == http.StatusGone }
+
 // diff lists what the current facts have that the baseline does not.
 func diff(base, cur facts) added {
 	return added{
+		Replaced:    replaced(base, cur),
 		ScriptHosts: minus(cur.ScriptHosts, base.ScriptHosts),
 		IframeHosts: minus(cur.IframeHosts, base.IframeHosts),
 		HiddenLinks: minus(cur.HiddenLinks, base.HiddenLinks),
@@ -186,7 +218,8 @@ func diff(base, cur facts) added {
 
 // stillThere reports whether any item the finding was about is in the facts.
 func stillThere(a added, f facts) bool {
-	now := added{ScriptHosts: f.ScriptHosts, IframeHosts: f.IframeHosts, HiddenLinks: f.HiddenLinks, SpamWords: f.SpamWords, Cloaked: f.Cloaked}
+	now := added{ScriptHosts: f.ScriptHosts, IframeHosts: f.IframeHosts, HiddenLinks: f.HiddenLinks, SpamWords: f.SpamWords, Cloaked: f.Cloaked,
+		Replaced: []string{f.Title}}
 	have := map[string]bool{}
 	for _, it := range now.items() {
 		have[it] = true
@@ -208,7 +241,10 @@ type pageChange struct {
 	screenshot []byte // PNG for the new finding
 }
 
-// snapshotPage reads a page as a browser and as a crawler.
+// snapshotPage reads a page as a browser and as a crawler. An answer that is an
+// error or a refusal (a bot challenge says noindex, for one) is no reading of the
+// page; that the page is gone is. Sites that turn away the crawler alone are
+// common, since it does not come from Google: then the browser's view is both.
 func (s *Service) snapshotPage(ctx context.Context, j *job, page string) (snapshot, snapshot, error) {
 	var b, c snapshot
 	if err := s.call(ctx, j, "page_snapshot", map[string]any{"url": page, "screenshot": false, "as": "browser"}, &b); err != nil {
@@ -217,11 +253,20 @@ func (s *Service) snapshotPage(ctx context.Context, j *job, page string) (snapsh
 	if b.Error != nil {
 		return b, c, &runnerError{Code: b.Error.Code, Message: "page " + page}
 	}
+	if gone(b.Status) {
+		return b, b, nil
+	}
+	if b.Status >= 400 {
+		return b, c, &runnerError{Code: "http_" + strconv.Itoa(b.Status), Message: "page " + page}
+	}
 	if err := s.call(ctx, j, "page_snapshot", map[string]any{"url": page, "screenshot": false, "as": "crawler"}, &c); err != nil {
 		return b, c, err
 	}
 	if c.Error != nil {
 		return b, c, &runnerError{Code: c.Error.Code, Message: "page " + page}
+	}
+	if c.Status >= 400 {
+		return b, b, nil
 	}
 	return b, c, nil
 }
@@ -244,9 +289,34 @@ func contactPage(sn snapshot, st *site) string {
 	return ""
 }
 
+// pageLink is one link the owner can pick a watched page from.
+type pageLink struct {
+	URL  string `json:"url"`
+	Text string `json:"text"`
+}
+
+// ownLinks are a page's links to the site itself, at most 40, each address once.
+func ownLinks(sn snapshot, st *site) []pageLink {
+	out, seen := []pageLink{}, map[string]bool{}
+	for _, l := range sn.InternalLinks {
+		u, err := url.Parse(l.Href)
+		if err != nil || inScope(l.Href, st.Host) != nil {
+			continue
+		}
+		u.Fragment = ""
+		if addr := u.String(); !seen[addr] && len(out) < 40 {
+			seen[addr] = true
+			out = append(out, pageLink{URL: addr, Text: l.Text})
+		}
+	}
+	return out
+}
+
 // runContent snapshots the watched pages. A page without a baseline (or every
 // page, when the site needs a new baseline) becomes its own baseline; the
-// others are compared with theirs.
+// others are compared with theirs. Two facts need no judgement and get results
+// of their own: a page search engines may not list any more (index) and a page
+// that is gone (pages).
 func (s *Service) runContent(ctx context.Context, j *job) result {
 	st := j.site
 	pages := st.Pages
@@ -260,6 +330,8 @@ func (s *Service) runContent(ctx context.Context, j *job) result {
 	}
 	var forms []map[string]any
 	var baselined []string
+	links := []pageLink{}
+	hidden, missing := []string{}, []map[string]any{}
 	for i := 0; i < len(pages); i++ {
 		page := pages[i]
 		b, c, err := s.snapshotPage(ctx, j, page)
@@ -270,6 +342,12 @@ func (s *Service) runContent(ctx context.Context, j *job) result {
 			if p := contactPage(b, st); p != "" && p != page {
 				pages = append(pages, p)
 			}
+		}
+		if i == 0 || page == st.StartURL {
+			links = ownLinks(b, st)
+		}
+		if gone(b.Status) {
+			missing = append(missing, map[string]any{"page": page, "status": b.Status})
 		}
 		for _, f := range b.Forms {
 			names := []string{}
@@ -286,12 +364,19 @@ func (s *Service) runContent(ctx context.Context, j *job) result {
 		} else if !noRows(err) {
 			return errResult(err, page)
 		}
-		if !base.ok || st.Rebaseline {
+		// A page that was gone when it was first read has nothing to compare with.
+		if !base.ok || st.Rebaseline || gone(base.facts.Status) {
 			if err := s.setBaseline(st.ID, page, cur); err != nil {
 				return errResult(err, page)
 			}
 			baselined = append(baselined, page)
 			continue
+		}
+		if gone(b.Status) {
+			continue
+		}
+		if noindex(cur.MetaRobots) && !noindex(base.facts.MetaRobots) {
+			hidden = append(hidden, page)
 		}
 		if a := diff(base.facts, cur); !a.empty() {
 			j.changes = append(j.changes, pageChange{Page: page, Facts: cur, Added: a})
@@ -307,16 +392,33 @@ func (s *Service) runContent(ctx context.Context, j *job) result {
 			return errResult(err, st.StartURL)
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(`UPDATE vakt_sites SET rebaseline=false, pages=$2 WHERE site_id=$1`, st.ID, pagesRaw); err != nil {
+		// The word is known when the up check looked first.
+		var word *string
+		if err := tx.QueryRow(`UPDATE vakt_sites SET rebaseline=false, pages=$2 WHERE site_id=$1 RETURNING front->>'word'`, st.ID, pagesRaw).Scan(&word); err != nil {
 			return errResult(err, st.StartURL)
 		}
-		if err := db.EmitEngineEvent(tx, "baseline.ready", st.ids(), map[string]any{"watchedPages": pages, "forms": forms}); err != nil {
+		event := map[string]any{"watchedPages": pages, "forms": forms, "links": links, "front": nil}
+		if word != nil {
+			event["front"] = map[string]any{"word": *word}
+		}
+		if err := db.EmitEngineEvent(tx, "baseline.ready", st.ids(), event); err != nil {
 			return errResult(err, st.StartURL)
 		}
 		if err := tx.Commit(); err != nil {
 			return errResult(err, st.StartURL)
 		}
 		log.Printf("[vakt] site %s: baseline of %d page(s)", st.ID, len(baselined))
+	}
+	j.also = map[string]result{
+		"index": {Status: "ok", Code: "index_ok", URL: st.StartURL},
+		"pages": {Status: "ok", Code: "pages_ok", URL: st.StartURL},
+	}
+	if len(hidden) > 0 {
+		j.also["index"] = result{Status: "fail", Code: "noindex_added", Params: map[string]any{"pages": hidden}, URL: hidden[0]}
+	}
+	if len(missing) > 0 {
+		url, _ := missing[0]["page"].(string)
+		j.also["pages"] = result{Status: "warn", Code: "page_missing", Params: map[string]any{"pages": missing}, URL: url}
 	}
 	for i := range j.changes {
 		ch := &j.changes[i]

@@ -310,9 +310,12 @@ def _json(text: str) -> Any:
 
 
 class HostGate:
-    """At most ``max_hosts`` sites at a time, and one request a second per host."""
+    """At most ``max_hosts`` sites at a time, and one request a second per host.
 
-    def __init__(self, max_hosts: int = 2, interval: float = 1.0) -> None:
+    Six: the engine's four workers, a reference address and an agent.
+    """
+
+    def __init__(self, max_hosts: int = 6, interval: float = 1.0) -> None:
         self.max_hosts = max_hosts
         self.interval = interval
         self._cond = threading.Condition()
@@ -435,6 +438,7 @@ class Page(HTMLParser):
         self._hidden_sel: dict[str, str] = {}
         self._base_set = False
         self._title: list[str] | None = None
+        self._title_at = 0
         self._style: list[str] | None = None
         self._script: int | None = None
         self._link: dict[str, Any] | None = None
@@ -502,7 +506,7 @@ class Page(HTMLParser):
             self.base = _join(self.base, a["href"]) or self.base
             self._base_set = True
         elif tag == "title" and self.title is None:
-            self._title = []
+            self._title, self._title_at = [], start
         elif tag == "style":
             self._style = []
         elif tag == "script":
@@ -585,6 +589,7 @@ class Page(HTMLParser):
             self._script = None
         elif tag == "title" and self._title is not None:
             self.title = " ".join("".join(self._title).split())
+            self.spans.append((self._title_at, end))
             self._title = None
         elif tag == "style" and self._style is not None:
             self._hidden_sel.update(_hidden_selectors("".join(self._style)))
@@ -1116,6 +1121,7 @@ class WebRunner:
         self.config = config
         self.scopes = ScopeStore(config.scope_dir, config.scope_key)
         self.gate = HostGate()
+        self._browsers = threading.Semaphore(2)  # each Chromium takes hundreds of MB
         self._log_dir = config.artifact_root / "requests"
         self._cache: dict[str, tuple[float, Any]] = {}
         self._rdap_hosts: set[str] = set()
@@ -1381,7 +1387,7 @@ class WebRunner:
             handle.continue_()
 
         proxy = _Proxy(allow)
-        with self.gate.slot(_site_key(host)), sync_playwright() as pw:
+        with self._browsers, self.gate.slot(_site_key(host)), sync_playwright() as pw:
             browser = pw.chromium.launch(
                 # <-loopback>: Chromium would otherwise send loopback addresses around the proxy.
                 proxy={"server": f"http://127.0.0.1:{proxy.port}", "bypass": "<-loopback>"},

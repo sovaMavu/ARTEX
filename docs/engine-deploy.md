@@ -44,6 +44,17 @@ openssl rand -base64 32   # SCOPE_KEY (vakt only)
   `engine_sec_secret`), and the engine's address into the platform's `ENGINE_VAKT_URL` or `ENGINE_SEC_URL`.
 - `OPENROUTER_API_KEY` is the platform's own OpenRouter key.
 
+For `engine-vakt`, three more things make sure that alerts arrive. Each is off while its line in `.env` is empty:
+
+- `POKE_URL=https://app.webtoget.no/api/v1/internal/engine-poke`: the engine tells the platform at once when a site goes
+  down. Without it the alert waits for the platform's next read.
+- `HEARTBEAT_URL`: make a check at Healthchecks.io or a similar service with a period of 1 minute and a grace time of
+  10, and paste its address here. That service alerts you when the engine or the whole server stops.
+- `ALERT_RESEND_API_KEY`, `ALERT_TO` and `ALERT_FROM`: the engine e-mails you itself when the platform has not read the
+  feed for 15 minutes. Use a Resend key of its own with sending access only, and a sender on a domain verified there.
+
+Deploy the engine before a platform version that sends new settings: the engine refuses keys it does not know.
+
 ## 4. Start and prove it
 
 ```sh

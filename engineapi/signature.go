@@ -84,3 +84,13 @@ func (v *verifier) verify(method, path, header string, body []byte) bool {
 	v.seen[header] = now.Add(replayWindow)
 	return true
 }
+
+// sign makes the header for a request to the platform: the same signature, the
+// other way.
+func sign(secret, method, path, body string, at time.Time) string {
+	sum := sha256.Sum256([]byte(body))
+	t := strconv.FormatInt(at.Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(t + "\n" + method + "\n" + path + "\n" + hex.EncodeToString(sum[:])))
+	return "t=" + t + ",v1=" + hex.EncodeToString(mac.Sum(nil))
+}

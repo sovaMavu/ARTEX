@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -27,7 +28,23 @@ type Config struct {
 	// TestCIDRs are added to every site scope file and accepted as a site host.
 	// End-to-end tests only: a site on a private test network.
 	TestCIDRs []*net.IPNet
+	// ReferenceURLs are asked when many sites fail at once: when one of them
+	// answers, the engine's own network works and the outage is real.
+	ReferenceURLs []string
+	// PokeURL is the platform's route that starts a read of the feed; Sign signs
+	// a request to it the way the platform signs its own.
+	PokeURL string
+	Sign    func(method, path string) string
+	// HeartbeatURL is called every minute while the engine works.
+	HeartbeatURL string
+	// ResendKey, AlertTo and AlertFrom send the staff e-mail when nobody reads the feed.
+	ResendKey string
+	AlertTo   []string
+	AlertFrom string
 }
+
+// defaultReferences are two addresses run by different companies.
+const defaultReferences = "https://www.gstatic.com/generate_204,https://one.one.one.one/"
 
 // ConfigFromEnv reads the vakt settings.
 func ConfigFromEnv() (Config, error) {
@@ -51,10 +68,28 @@ func ConfigFromEnv() (Config, error) {
 	if c.PriceOutPerMTok, err = EnvPrice("ARTEX_ENGINE_PRICE_OUT_PER_MTOK"); err != nil {
 		return c, err
 	}
-	for _, raw := range strings.Split(os.Getenv("ARTEX_VAKT_SCOPE_TEST_CIDRS"), ",") {
-		if raw = strings.TrimSpace(raw); raw == "" {
-			continue
+	refs := envList("ARTEX_VAKT_REFERENCE_URLS")
+	if len(refs) == 0 {
+		refs = strings.Split(defaultReferences, ",")
+	}
+	c.ReferenceURLs = refs
+	c.PokeURL = strings.TrimSpace(os.Getenv("ARTEX_ENGINE_POKE_URL"))
+	c.HeartbeatURL = strings.TrimSpace(os.Getenv("ARTEX_ENGINE_HEARTBEAT_URL"))
+	for name, urls := range map[string][]string{"ARTEX_VAKT_REFERENCE_URLS": refs,
+		"ARTEX_ENGINE_POKE_URL": {c.PokeURL}, "ARTEX_ENGINE_HEARTBEAT_URL": {c.HeartbeatURL}} {
+		for _, raw := range urls {
+			if u, err := url.Parse(raw); raw != "" && (err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")) {
+				return c, fmt.Errorf("%s must hold http(s) addresses", name)
+			}
 		}
+	}
+	c.ResendKey = strings.TrimSpace(os.Getenv("ARTEX_ENGINE_RESEND_API_KEY"))
+	c.AlertTo = envList("ARTEX_ENGINE_ALERT_TO")
+	c.AlertFrom = strings.TrimSpace(os.Getenv("ARTEX_ENGINE_ALERT_FROM"))
+	if c.ResendKey != "" && (len(c.AlertTo) == 0 || c.AlertFrom == "") {
+		return c, errors.New("ARTEX_ENGINE_RESEND_API_KEY needs ARTEX_ENGINE_ALERT_TO and ARTEX_ENGINE_ALERT_FROM")
+	}
+	for _, raw := range envList("ARTEX_VAKT_SCOPE_TEST_CIDRS") {
 		_, n, err := net.ParseCIDR(raw)
 		if err != nil {
 			return c, fmt.Errorf("ARTEX_VAKT_SCOPE_TEST_CIDRS: %v", err)
@@ -65,6 +100,17 @@ func ConfigFromEnv() (Config, error) {
 		log.Printf("[vakt] WARNING: ARTEX_VAKT_SCOPE_TEST_CIDRS is set: every site scope also allows %v. Test setups only.", c.TestCIDRs)
 	}
 	return c, nil
+}
+
+// envList reads a comma-separated setting.
+func envList(name string) []string {
+	var out []string
+	for _, v := range strings.Split(os.Getenv(name), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func envCap(name string) (int64, error) {

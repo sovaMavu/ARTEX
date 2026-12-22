@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +142,13 @@ func TestVaktRoutes(t *testing.T) {
 		{"POST", site + "/findings/42/answer", `{"answer":"maybe"}`, 400, "invalid_body"},
 		{"POST", site + "/findings/42/retest", `{}`, 404, "not_found"},
 		{"POST", "/engine/v1/sites/list", `{"all":true}`, 400, "invalid_body"},
+		{"POST", site + "/checks/tls/run", `{}`, 200, ""},
+		{"POST", site + "/checks/nope/run", `{}`, 404, "not_found"},
+		{"POST", site + "/checks/tls/run", `{"force":true}`, 400, "invalid_body"},
+		{"POST", site + "/requests", `{"limit":10}`, 200, ""},
+		{"POST", site + "/requests", `{"limit":201}`, 400, "invalid_body"},
+		{"POST", "/engine/v1/sites/0b6c3a9e-5d4f-4c2b-9a1e-7f3d2c1b0a98/requests", `{"limit":10}`, 404, "not_found"},
+		{"PUT", site, strings.Replace(siteBody, `"forms":[]`, `"forms":[],"frontWords":["x"]`, 1), 400, "invalid_body"},
 	} {
 		status, out := call(t, h, c.method, c.path, c.body, true)
 		if status != c.status || code(out) != c.code {
@@ -161,9 +169,22 @@ func TestVaktRoutes(t *testing.T) {
 	}
 }
 
+// The poke is signed the way the platform signs its own requests.
+func TestSignedPoke(t *testing.T) {
+	const path = "/api/v1/internal/engine-poke"
+	header := sign(testSecret, "POST", path, "", time.Now())
+	if !newVerifier([][]byte{[]byte(testSecret)}).verify("POST", path, header, nil) {
+		t.Fatal("the signature of an empty body does not verify")
+	}
+}
+
 func TestChangesPaging(t *testing.T) {
 	s, pg := vaktServer(t)
 	h := s.Handler()
+	const siteID = "0b6c3a9e-5d4f-4c2b-9a1e-7f3d2c1b0a99"
+	if status, out := call(t, h, "PUT", "/engine/v1/sites/"+siteID, siteBody, true); status != 200 {
+		t.Fatalf("PUT: %d %v", status, out)
+	}
 	for i := 0; i < 3; i++ {
 		tx, err := pg.Begin()
 		if err != nil {
@@ -178,7 +199,7 @@ func TestChangesPaging(t *testing.T) {
 	}
 	_, page := call(t, h, "POST", "/engine/v1/changes", `{"cursor":null,"limit":2}`, true)
 	events := page["events"].([]any)
-	if len(events) != 2 || page["more"] != true || page["cursor"] != events[1].(map[string]any)["id"] {
+	if len(events) != 2 || page["more"] != true || page["cursor"] != events[1].(map[string]any)["id"] || page["sites"] != nil {
 		t.Fatalf("first page = %v", page)
 	}
 	if e := events[0].(map[string]any); e["version"] != float64(1) || e["siteId"] != nil || e["at"] == "" {
@@ -188,6 +209,10 @@ func TestChangesPaging(t *testing.T) {
 	_, page = call(t, h, "POST", "/engine/v1/changes", `{"cursor":"`+cursor+`","limit":2}`, true)
 	if len(page["events"].([]any)) != 1 || page["more"] != false {
 		t.Fatalf("second page = %v", page)
+	}
+	sites, _ := page["sites"].([]any)
+	if want := map[string]any{"siteId": siteID, "lastUpAt": nil, "lastUpStatus": nil}; len(sites) != 1 || !reflect.DeepEqual(sites[0], want) {
+		t.Fatalf("sites on the last page = %v", page["sites"])
 	}
 	cursor = page["cursor"].(string)
 	_, page = call(t, h, "POST", "/engine/v1/changes", `{"cursor":"`+cursor+`","limit":2}`, true)

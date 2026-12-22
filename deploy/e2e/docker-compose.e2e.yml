@@ -6,6 +6,10 @@ services:
     environment:
       ARTEX_VAKT_SCOPE_TEST_CIDRS: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
       ARTEX_VAKT_SITE_MONTHLY_TOKENS: "0"
+      # scripts/engine-e2e.mjs listens on the runner itself.
+      ARTEX_ENGINE_POKE_URL: http://host.docker.internal:8799/api/v1/internal/engine-poke
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8790:8790"
 
@@ -19,8 +23,11 @@ services:
     image: nginx:1.27-alpine
     volumes:
       - ../e2e/site:/usr/share/nginx/html:ro
+      - ../e2e/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
       egress:
         aliases:
           - vakt-test.example
           - www.vakt-test.example
+          - vakt-403.example
+          - www.vakt-403.example

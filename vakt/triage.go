@@ -120,6 +120,16 @@ func (s *Service) emitFinding(tx *sql.Tx, st *site, inc *incident) error {
 	return db.EmitEngineEvent(tx, typ, st.ids(), findingEvent(inc))
 }
 
+// commitFinding commits a finding's event; one about a break-in cannot wait for
+// the platform's next read.
+func (s *Service) commitFinding(tx *sql.Tx, inc *incident) error {
+	err := tx.Commit()
+	if err == nil && inc.Data.Verdict == "injected" {
+		s.pokePlatform()
+	}
+	return err
+}
+
 // setUnclear gives the finding the verdict unclear for a reason the engine knows.
 func setUnclear(inc *incident, reason string) {
 	inc.Data.Verdict, inc.Data.Code = "unclear", "content_unclear"
@@ -523,7 +533,7 @@ AND vulnclass IN ('content_injected','content_owner_change','content_unclear') O
 	if err := s.emitUsage(tx, st, kind); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitFinding(tx, inc)
 }
 
 // emitUsage sends the day's token totals of the site for one kind of task;
@@ -572,13 +582,32 @@ func (s *Service) Answer(ctx context.Context, siteID, findingID, answer string) 
 	if inc.State == want {
 		return nil
 	}
-	if inc.State != "open" {
+	// A rejected finding can still turn out to be the owner's own change; every other answer is final.
+	if inc.State != "open" && !(inc.State == "rejected" && want == "accepted") {
 		return ErrNotOpen
 	}
 	if want == "accepted" {
 		snap := inc.Data.Snapshot
 		if inc.Data.RetestFacts != nil {
 			snap = *inc.Data.RetestFacts
+		}
+		// The answer is about the new items. Whether the page is gone or hidden from
+		// search engines is not in the question, so those two stay as they were.
+		var base []byte
+		if err := tx.QueryRow(`SELECT facts FROM vakt_baselines WHERE site_id=$1 AND page=$2`, siteID, inc.Page).Scan(&base); err == nil {
+			var f facts
+			if err := json.Unmarshal(base, &f); err != nil {
+				return err
+			}
+			snap.Status, snap.MetaRobots = f.Status, f.MetaRobots
+		} else if !noRows(err) {
+			return err
+		}
+		if len(inc.Data.Added.Replaced) > 0 {
+			// The owner's new front page is recognised by its own word.
+			if _, err := tx.Exec(`UPDATE vakt_sites SET front=NULL WHERE site_id=$1 AND start_url=$2`, siteID, inc.Page); err != nil {
+				return err
+			}
 		}
 		raw, _ := json.Marshal(snap)
 		if _, err := tx.Exec(`INSERT INTO vakt_baselines(site_id, page, facts) VALUES ($1,$2,$3)
@@ -590,7 +619,7 @@ ON CONFLICT (site_id, page) DO UPDATE SET facts=EXCLUDED.facts, created_at=now()
 	if err := s.emitFinding(tx, st, inc); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitFinding(tx, inc)
 }
 
 // retestsPerDay is the owner's limit of «Sjekk igjen» per site and day (UTC).
@@ -710,7 +739,7 @@ func (s *Service) runRetest(ctx context.Context, j *job) {
 	if _, err := tx.Exec(`UPDATE vakt_tasks SET ended_at=$2 WHERE id=$1`, rowID, s.now().UTC()); err != nil {
 		return
 	}
-	_ = tx.Commit()
+	_ = s.commitFinding(tx, inc)
 }
 
 // finishRetest decides the retest from the page as the retest read it: still

@@ -23,6 +23,10 @@ type fakeRunner struct {
 	upError  string
 	pages    map[string]map[string]any
 	block    chan struct{} // when set, http_get waits for it or the request's end
+	// gets holds fields of an http_get answer by URL, tools the whole answer of any other tool.
+	gets  map[string]map[string]any
+	tools map[string]map[string]any
+	forms map[string]string // form_submit's outcome by page; "" is ok
 }
 
 func (f *fakeRunner) handler(t *testing.T) http.Handler {
@@ -53,10 +57,21 @@ func (f *fakeRunner) handler(t *testing.T) http.Handler {
 			if f.upError != "" {
 				res["error"] = map[string]string{"code": f.upError}
 			}
+			for k, v := range f.gets[in["url"].(string)] {
+				res[k] = v
+			}
 			f.mu.Unlock()
 			result = res
+		case "form_submit":
+			f.mu.Lock()
+			outcome := f.forms[in["page"].(string)]
+			f.mu.Unlock()
+			if outcome == "" {
+				outcome = "ok"
+			}
+			result = map[string]any{"outcome": outcome, "reason": ""}
 		case "tls_info":
-			result = map[string]any{"daysLeft": 60, "notAfter": "2027-02-01T00:00:00Z", "chainValid": true, "nameMatches": true}
+			result = map[string]any{"daysLeft": 60, "notBefore": "2026-11-03T00:00:00Z", "notAfter": "2027-02-01T00:00:00Z", "chainValid": true, "nameMatches": true}
 		case "page_snapshot":
 			f.mu.Lock()
 			p := f.pages[in["url"].(string)+"|"+in["as"].(string)]
@@ -71,6 +86,11 @@ func (f *fakeRunner) handler(t *testing.T) http.Handler {
 		default:
 			result = map[string]any{}
 		}
+		f.mu.Lock()
+		if r := f.tools[tool]; r != nil {
+			result = r
+		}
+		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"schema": "artex.webrunner.v1", "ok": true, "tool": tool, "scope": in["scope"], "result": result, "error": nil})
 	})
 }
@@ -155,7 +175,8 @@ func newHarness(t *testing.T, cfg Config) *harness {
 			t.Fatal(err)
 		}
 	}
-	fr := &fakeRunner{upStatus: 200, pages: map[string]map[string]any{}}
+	fr := &fakeRunner{upStatus: 200, pages: map[string]map[string]any{}, gets: map[string]map[string]any{},
+		tools: map[string]map[string]any{}, forms: map[string]string{}}
 	srv := httptest.NewServer(fr.handler(t))
 	t.Cleanup(srv.Close)
 	cfg.RunnerURL, cfg.RunnerToken = srv.URL, "test-runner-token"
@@ -175,7 +196,7 @@ const org = "6a1f0c2e-1b2d-4e3f-8a9b-0c1d2e3f4a5b"
 func (h *harness) put(t *testing.T, id, host, state string) PutResult {
 	t.Helper()
 	res, err := h.s.PutSite(context.Background(), id, SiteInput{OrgID: org, Host: host, StartURL: "https://" + host + "/", State: state,
-		Config: SiteConfig{WatchedPages: []string{"https://" + host + "/"}, Checks: Checks{Links: true}}, ScopeVersion: 1})
+		Config: SiteConfig{WatchedPages: []string{"https://" + host + "/"}, Checks: Checks{Links: true, Headers: true}}, ScopeVersion: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +282,7 @@ func TestUpTwoFailuresOneMinuteApartOpenAndCloseAnIncident(t *testing.T) {
 	h.runCheck(t, id, "up")
 	failedAt := h.clock
 	h.clock = h.clock.Add(time.Minute)
-	h.s.evaluate(h.clock)
+	h.s.evaluate(context.Background(), h.clock)
 	if n := len(h.events(t, "site.suspect_down")); n != 0 {
 		t.Fatalf("one failure gave %d suspect_down", n)
 	}
@@ -273,7 +294,7 @@ func TestUpTwoFailuresOneMinuteApartOpenAndCloseAnIncident(t *testing.T) {
 	}
 	h.runCheck(t, id, "up")
 	h.clock = h.clock.Add(time.Minute)
-	h.s.evaluate(h.clock)
+	h.s.evaluate(context.Background(), h.clock)
 	down := h.events(t, "site.suspect_down")
 	if len(down) != 1 {
 		t.Fatalf("two failures a minute apart: %d suspect_down, want 1", len(down))
@@ -302,7 +323,7 @@ func TestMassFailureHoldsSuspectDown(t *testing.T) {
 			h.runCheck(t, id, "up")
 		}
 		h.clock = h.clock.Add(time.Minute)
-		h.s.evaluate(h.clock)
+		h.s.evaluate(context.Background(), h.clock)
 	}
 	if n := len(h.events(t, "engine.degraded")); n != 1 {
 		t.Fatalf("all sites failing: %d engine.degraded, want 1", n)
@@ -315,7 +336,7 @@ func TestMassFailureHoldsSuspectDown(t *testing.T) {
 		h.runCheck(t, id, "up")
 	}
 	h.clock = h.clock.Add(time.Minute)
-	h.s.evaluate(h.clock)
+	h.s.evaluate(context.Background(), h.clock)
 	if n := len(h.events(t, "engine.recovered")); n != 1 {
 		t.Fatalf("recovery: %d engine.recovered, want 1", n)
 	}
@@ -329,7 +350,7 @@ func TestPauseStopsEveryRequest(t *testing.T) {
 	st, _ := h.s.loadSite(id)
 	h.s.enqueue(&job{site: st, check: "up"})
 	h.s.enqueue(&job{site: st, check: "headers"})
-	j := h.s.take()
+	j := h.s.take(true)
 	done := make(chan struct{})
 	go func() {
 		h.s.runJob(context.Background(), j)
@@ -454,6 +475,35 @@ func TestContentChangeTriageVerdictAndAccept(t *testing.T) {
 	results = h.events(t, "check.result")
 	if data(t, results[len(results)-1])["code"] != "content_same" || len(h.tasks.started) != 1 {
 		t.Fatal("the accepted state is not the new baseline")
+	}
+}
+
+// A "no" can be taken back to "yes" (it was ours after all); an accepted finding stays accepted.
+func TestRejectedFindingCanBeAccepted(t *testing.T) {
+	h := newHarness(t, Config{})
+	id := "11111111-1111-4111-8111-111111111120"
+	h.baselined(t, id)
+	h.setPage("https://pills.example/buy", injectedLine)
+	h.runCheck(t, id, "content")
+	h.finding(t, lastTask(t, h), "content_owner_change", "> "+injectedLine)
+	h.s.pollTasks(context.Background())
+	findingID := data(t, h.events(t, "finding.opened")[0])["findingId"].(string)
+	for _, step := range []struct {
+		answer string
+		want   error
+	}{{"reject", nil}, {"accept", nil}, {"reject", ErrNotOpen}} {
+		if err := h.s.Answer(context.Background(), id, findingID, step.answer); !errors.Is(err, step.want) {
+			t.Fatalf("%s: err = %v, want %v", step.answer, err, step.want)
+		}
+	}
+	updated := h.events(t, "finding.updated")
+	if len(updated) != 2 || data(t, updated[1])["state"] != "accepted" {
+		t.Fatalf("finding.updated = %d, want rejected then accepted", len(updated))
+	}
+	h.runCheck(t, id, "content")
+	results := h.events(t, "check.result")
+	if code := data(t, results[len(results)-1])["code"]; code != "content_same" {
+		t.Fatalf("content after accept = %v: the page is not the new baseline", code)
 	}
 }
 
